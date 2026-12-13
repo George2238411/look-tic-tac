@@ -1,13 +1,18 @@
 (()=>{
-  let lastBackAt=0;
-  const home=()=>!location.hash.startsWith('#/week/');
+  let lastBackAt=0, currentHash=location.hash, exiting=false;
+  addEventListener('hashchange',()=>{currentHash=location.hash;});
   history.pushState({lookTicTacBackGuard:true},'');
   addEventListener('popstate',event=>{
-    if(!home()) return;
+    if(exiting){event.stopImmediatePropagation();return;}
+    const wasHome=!currentHash.startsWith('#/week/');
+    const nowHome=!location.hash.startsWith('#/week/');
+    if(!wasHome)return;
+    if(!nowHome){currentHash=location.hash;return;}
     event.stopImmediatePropagation();
     const now=Date.now();
     if(lastBackAt && now-lastBackAt<=2000){
       lastBackAt=0;
+      exiting=true;
       history.go(-2);
       return;
     }
