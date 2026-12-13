@@ -80,5 +80,15 @@
   window.addEventListener('popstate', syncChrome, true);
   syncChrome();
 
+  /* Ask the browser to look for a newer offline copy now, so an installed
+     window picks up a new version without a hard refresh. */
+  if ('serviceWorker' in navigator) {
+    try {
+      navigator.serviceWorker.getRegistration()
+        .then((reg) => { if (reg) reg.update().catch(() => {}); })
+        .catch(() => {});
+    } catch (e) { /* no service worker: nothing to refresh */ }
+  }
+
   if (HOME()) ensureGuard();
 })();
