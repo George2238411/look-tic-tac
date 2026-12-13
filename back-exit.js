@@ -1,5 +1,6 @@
 (()=>{
   let lastBackAt=0, currentHash=location.hash, exiting=false;
+  const startedAt=history.length;
   addEventListener('hashchange',()=>{currentHash=location.hash;});
   history.pushState({lookTicTacBackGuard:true},'');
   addEventListener('popstate',event=>{
@@ -13,7 +14,8 @@
     if(lastBackAt && now-lastBackAt<=2000){
       lastBackAt=0;
       exiting=true;
-      history.go(-2);
+      if(history.length>startedAt+1) history.go(-2);
+      else history.back();
       return;
     }
     lastBackAt=now;
