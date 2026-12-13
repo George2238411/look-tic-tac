@@ -1,4 +1,4 @@
-const CACHE = 'looktictac-v1';
+const CACHE = 'looktictac-v2';
 const SHELL = ['./', './index.html', './app.js', './app.css', './manifest.webmanifest', './icon-192.png', './icon-512.png', './apple-touch-icon.png'];
 
 self.addEventListener('install', (event) => {
