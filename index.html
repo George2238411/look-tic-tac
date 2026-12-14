@@ -37,6 +37,7 @@
   'use strict';
 
   const GUARD = { lttBackGuard: 1 };
+  const H0 = history.length;   /* entries in this tab before the app added any */
   const LAYER = { lttLayer: 1 };
   const ARM_MS = 3000;   /* window in which a second press leaves the app */
   const EXIT_MS = 700;   /* time given to the app to close itself */
@@ -63,7 +64,7 @@
   let atHome = true;      /* the home screen with the tabs is showing */
   let homeEl = null;
   let depth = 0;          /* history entries above the first one */
-  let resetting = false;  /* we are walking back to the first entry ourselves */
+  let resetting = 0;      /* pops still to ignore: we are walking back to the first entry */
   let navGuard = 0;      /* ms timestamp: the app is still settling after a screen change */
 
   /* ---- everything the chrome, the home screen and the calendar share.
@@ -94,6 +95,8 @@
   let gTokenExp = 0;
   let gisPromise = null;
   let gisClient = null;
+  let gScope = '';
+  let gEmail = '';
 
   function pushGuard() {
     try { realPush(GUARD, ''); spare += 1; depth += 1; } catch (e) { /* history not writable */ }
@@ -150,15 +153,16 @@
     armed = true;
     drained = true;
     spare = 0;
-    /* walk back to the very first entry now, so the next press is the one that
-       leaves the app instead of stepping through older screens */
-    const n = depth;
+    /* Walk back to the app's first entry now, so the next press is the one that
+       leaves the app. Count from history itself: taps between screens add entries
+       the depth counter never sees, and a short walk is what made him press 4-5 times. */
+    const n = Math.max(0, history.length - H0);
     depth = 0;
     if (n > 0) {
-      resetting = true;
-      try { history.go(-n); } catch (e) { resetting = false; }
-      /* never let the flag outlive the step it was set for */
-      setTimeout(() => { resetting = false; }, 350);
+      resetting = n;
+      try { history.go(-n); } catch (e) { resetting = 0; }
+      /* never let the counter outlive the step it was set for */
+      setTimeout(() => { resetting = 0; }, 400);
     }
     showToast('اضغط رجوع مرة تانية للخروج');
     clearTimeout(armTimer);
@@ -239,7 +243,7 @@
   };
 
   window.addEventListener('popstate', (event) => {
-    if (resetting) { resetting = false; event.stopImmediatePropagation(); return; }
+    if (resetting > 0) { resetting -= 1; event.stopImmediatePropagation(); return; }
     if (ownPops > 0) { ownPops -= 1; event.stopImmediatePropagation(); ensureSpare(); return; }
     /* The app answers a route change with its own history pop. That is not the
        user pressing Back, so it must never send us to the home screen. */
@@ -347,6 +351,7 @@
     'font:inherit;font-size:13px;font-weight:700;cursor:pointer}' +
     '.ltt-cal-pm.is-on{background:#1E5B45;color:#f4efec}' +
     '.ltt-cal-grid{touch-action:pan-y}' +
+    '.ltt-cal-rowerr{display:block;font-size:10px;color:#b03a2e;font-weight:700;margin-top:2px}' +
     /* the add panel: everything on one screen, no scrolling */
     '.tz-panel-wrap .tz-panel-body{padding:8px 10px 6px!important;gap:7px!important;display:flex!important;' +
     'flex-direction:column!important;overflow:visible!important}' +
@@ -720,6 +725,12 @@
       const tm = document.createElement('span');
       tm.className = 'ltt-cal-rowtime';
       tm.textContent = it.time ? it.time : '';
+      if (it.cal && !it.calEventId && it.calError) {
+        const bad = document.createElement('span');
+        bad.className = 'ltt-cal-rowerr';
+        bad.textContent = 'ما اتضافش';
+        tm.appendChild(bad);
+      }
       row.appendChild(t);
       row.appendChild(tm);
       calList.appendChild(row);
@@ -794,7 +805,12 @@
             if (r && r.access_token) {
               gToken = r.access_token;
               gTokenExp = Date.now() + (Number(r.expires_in || 3600) * 1000);
+              gScope = String(r.scope || '');
               saveTok();   /* the next save reuses it: no consent screen again */
+              if (gScope && gScope.indexOf('calendar') < 0) {
+                rej(new Error('الصلاحية الممنوحة مفيهاش تقويم — ' + gScope));
+                return;
+              }
               res(gToken);
             } else { rej(new Error('no-token')); }
           },
@@ -928,6 +944,16 @@
     try { localStorage.setItem(STORE_KEY, JSON.stringify(d)); } catch (e) { /* full or blocked */ }
   }
 
+  /* Which Google account took the consent: a second account is the classic reason
+     an event lands somewhere the user never looks. */
+  function gcalWhoami(tok) {
+    if (gEmail) return Promise.resolve(gEmail);
+    return fetch('https://www.googleapis.com/oauth2/v3/userinfo', { headers: { Authorization: 'Bearer ' + tok } })
+      .then((r) => (r.ok ? r.json() : null))
+      .then((j) => { gEmail = (j && j.email) || ''; return gEmail; })
+      .catch(() => '');
+  }
+
   function localStamp(d) {
     return d.getFullYear() + '-' + pad2(d.getMonth() + 1) + '-' + pad2(d.getDate()) +
       'T' + pad2(d.getHours()) + ':' + pad2(d.getMinutes()) + ':00';
@@ -955,19 +981,36 @@
       method: 'POST',
       headers: { Authorization: 'Bearer ' + tok, 'Content-Type': 'application/json' },
       body: JSON.stringify(body),
-    }).then((r) => {
-      if (!r.ok) throw new Error('http ' + r.status);
-      return r.json();
-    }).then((j) => {
+    }).then((r) => r.text().then((txt) => {
+      let j = null;
+      try { j = JSON.parse(txt); } catch (e) { /* not json */ }
+      if (!r.ok) {
+        const m = (j && j.error && (j.error.message || j.error.status)) || txt.slice(0, 120) || 'HTTP ' + r.status;
+        const err = new Error(r.status + ' — ' + m);
+        err.status = r.status;
+        throw err;
+      }
+      return j;
+    })).then((j) => {
       const d = readStore();
       (d.week || []).forEach((it) => {
-        if (it && it.id === item.id) { it.calEventId = j.id; }
+        if (it && it.id === item.id) { it.calEventId = j.id; delete it.calError; }
       });
       writeStore(d);
-      showToast('اتضاف في تقويم جوجل');
+      if (calEl && getComputedStyle(calEl).display !== 'none') renderCalendar();
+      gcalWhoami(tok).then((mail) => {
+        showToast('اتضاف في تقويم جوجل' + (mail ? ' (' + mail + ')' : ''));
+      });
       return j;
-    }).catch(() => {
-      showToast('اتحفظ، بس الإضافة للتقويم ما تمتش');
+    }).catch((err) => {
+      const d = readStore();
+      (d.week || []).forEach((it) => {
+        if (it && it.id === item.id) { it.calError = String(err.message || err).slice(0, 120); }
+      });
+      writeStore(d);
+      if (calEl && getComputedStyle(calEl).display !== 'none') renderCalendar();
+      console.error('google calendar:', err && err.message);
+      showToast('اتحفظ، بس جوجل رفض: ' + String(err.message || err).slice(0, 90));
     });
   }
 
