@@ -275,7 +275,6 @@
   }
 
   syncChrome();
-  syncWeekBtn();
   syncLayers();  /* pushes the spare entry unconditionally: never trust a restored history.state */
   if (folded) setTimeout(() => { ensureSpare(); syncChrome(); }, 200);
 
@@ -326,6 +325,7 @@
     if (isNaN(shown.getTime())) { showWeekBtn(false); return; }
     showWeekBtn(weekStartOf(shown).getTime() !== weekStartOf(new Date()).getTime());
   }
+  syncWeekBtn();
 
   /* Build tag, shown small in the corner, plus a self-update: if the deployed
      version.json is newer than this copy, drop the offline copy and reload once so
