@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="0 0 512 512">
+  <rect width="512" height="512" fill="#18543e"/>
+  <g>
+    <circle cx="256" cy="196" r="70" fill="#c08a1e"/>
+    <path d="M226 196 l20 22 l40 -44" fill="none" stroke="#f4efec" stroke-width="16" stroke-linecap="round" stroke-linejoin="round"/>
+    <text x="256" y="330" text-anchor="middle" font-family="Roboto, system-ui, -apple-system, sans-serif" font-weight="700" font-size="62" fill="#f4efec">look</text>
+    <text x="256" y="400" text-anchor="middle" font-family="Roboto, system-ui, -apple-system, sans-serif" font-weight="700" font-size="62" fill="#f4efec">tic tac</text>
+  </g>
+</svg>
