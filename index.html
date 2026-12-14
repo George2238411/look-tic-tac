@@ -259,7 +259,36 @@
     'font:inherit;font-size:20px;font-weight:800;color:#f4efec;cursor:pointer;' +
     'box-shadow:0 10px 24px rgba(0,0,0,.18)}' +
     '.ltt-home-btn-a{background:#1E5B45}' +
-    '.ltt-home-btn-b{background:#6b2f4a}';
+    '.ltt-home-btn-b{background:#6b2f4a}' +
+    '.ltt-home-btn-c{background:#b07d2b}' +
+    '.ltt-cal{position:fixed;inset:0;display:none;flex-direction:column;gap:8px;background:#f4efec;' +
+    'z-index:9996;padding:14px 12px 10px;overflow-y:auto}' +
+    '.ltt-cal-head{display:flex;align-items:center;justify-content:space-between;gap:8px}' +
+    '.ltt-cal-title{font-size:19px;font-weight:800;color:#1E5B45}' +
+    '.ltt-cal-arrow{border:0;background:#fff;color:#1E5B45;width:38px;height:38px;border-radius:12px;' +
+    'font-size:20px;font-weight:800;cursor:pointer;box-shadow:0 3px 10px rgba(0,0,0,.08)}' +
+    '.ltt-cal-gcal{align-self:flex-start;border:0;border-radius:999px;padding:7px 14px;background:#1E5B45;' +
+    'color:#f4efec;font:inherit;font-size:13px;font-weight:700;cursor:pointer}' +
+    '.ltt-cal-dow{display:grid;grid-template-columns:repeat(7,1fr);gap:4px;margin-top:6px}' +
+    '.ltt-cal-dow span{text-align:center;font-size:11px;color:#8a7a6e;font-weight:700}' +
+    '.ltt-cal-grid{display:grid;grid-template-columns:repeat(7,1fr);gap:4px}' +
+    '.ltt-cal-day{position:relative;border:0;background:#fff;border-radius:10px;min-height:46px;' +
+    'padding:4px 2px;display:flex;flex-direction:column;align-items:center;justify-content:center;' +
+    'font:inherit;cursor:pointer;box-shadow:0 2px 6px rgba(0,0,0,.05)}' +
+    '.ltt-cal-day.is-out{opacity:.35}' +
+    '.ltt-cal-day.is-today{outline:2px solid #1E5B45}' +
+    '.ltt-cal-day.is-picked{background:#f0e6d6}' +
+    '.ltt-cal-num{font-size:14px;font-weight:700;color:#3f3229}' +
+    '.ltt-cal-dot{position:absolute;bottom:4px;min-width:8px;height:8px;padding:0 3px;border-radius:999px;' +
+    'background:#b07d2b;color:#fff;font-size:9px;line-height:8px;font-weight:700}' +
+    '.ltt-cal-list{margin-top:10px;display:flex;flex-direction:column;gap:6px}' +
+    '.ltt-cal-daycap{font-size:13px;font-weight:800;color:#6b2f4a}' +
+    '.ltt-cal-row{display:flex;justify-content:space-between;gap:10px;background:#fff;border-radius:12px;' +
+    'padding:9px 12px;box-shadow:0 2px 8px rgba(0,0,0,.06)}' +
+    '.ltt-cal-row.is-done{opacity:.55;text-decoration:line-through}' +
+    '.ltt-cal-rowtitle{font-size:14px;color:#3f3229}' +
+    '.ltt-cal-rowtime{font-size:12px;color:#8a7a6e;white-space:nowrap}' +
+    '.ltt-cal-empty{font-size:13px;color:#8a7a6e;line-height:1.6}';
   (document.head || document.documentElement).appendChild(style);
 
   function syncChrome() {
@@ -372,17 +401,24 @@
     b2.type = 'button';
     b2.className = 'ltt-home-btn ltt-home-btn-b';
     b2.textContent = 'جدول الأسبوع';
+    const b3 = document.createElement('button');
+    b3.type = 'button';
+    b3.className = 'ltt-home-btn ltt-home-btn-c';
+    b3.textContent = 'التقويم';
     b1.addEventListener('click', () => { enterScreen('reminders'); });
     b2.addEventListener('click', () => { enterScreen('week'); });
+    b3.addEventListener('click', () => { enterScreen('calendar'); });
     homeEl.appendChild(title);
     homeEl.appendChild(sub);
     homeEl.appendChild(b1);
     homeEl.appendChild(b2);
+    homeEl.appendChild(b3);
     (document.body || document.documentElement).appendChild(homeEl);
     return homeEl;
   }
   function showHome() {
     atHome = true;
+    hideCalendar();
     const h = buildHome();
     h.style.display = 'flex';
   }
@@ -392,9 +428,165 @@
   }
   function enterScreen(which) {
     hideHome();
+    if (which === 'calendar') { showCalendar(); setTimeout(syncWeekBtn, 80); return; }
+    hideCalendar();
     if (which === 'week') location.hash = '#/week/all/' + isoOf(new Date());
     else location.hash = '#/';
     setTimeout(syncWeekBtn, 80);
+  }
+
+  /* ---- «التقويم»: month view of the items George marked for Google Calendar ---- */
+  const AR_MONTHS = ['يناير', 'فبراير', 'مارس', 'أبريل', 'مايو', 'يونيو',
+    'يوليو', 'أغسطس', 'سبتمبر', 'أكتوبر', 'نوفمبر', 'ديسمبر'];
+  const AR_DAYS = ['السبت', 'الأحد', 'الاثنين', 'الثلاثاء', 'الأربعاء', 'الخميس', 'الجمعة'];
+  const STORE_KEY = 'looktictac.v3';
+  let calEl = null;
+  let calGrid = null;
+  let calTitle = null;
+  let calList = null;
+  let calDate = new Date();
+  let calPicked = isoOf(new Date());
+
+  function readItems() {
+    try {
+      const raw = localStorage.getItem(STORE_KEY);
+      if (!raw) return [];
+      const d = JSON.parse(raw);
+      const all = [].concat(Array.isArray(d.reminders) ? d.reminders : [], Array.isArray(d.week) ? d.week : []);
+      /* only the items he marked himself with «أضف في تقويم جوجل» */
+      return all.filter((x) => x && x.cal === true && typeof x.date === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(x.date));
+    } catch (e) { return []; }
+  }
+
+  function buildCalendar() {
+    if (calEl) return calEl;
+    calEl = document.createElement('div');
+    calEl.className = 'ltt-cal';
+
+    const head = document.createElement('div');
+    head.className = 'ltt-cal-head';
+    const prev = document.createElement('button');
+    prev.type = 'button'; prev.className = 'ltt-cal-arrow'; prev.textContent = '›';
+    prev.addEventListener('click', () => { calDate = new Date(calDate.getFullYear(), calDate.getMonth() - 1, 1); renderCalendar(); });
+    const next = document.createElement('button');
+    next.type = 'button'; next.className = 'ltt-cal-arrow'; next.textContent = '‹';
+    next.addEventListener('click', () => { calDate = new Date(calDate.getFullYear(), calDate.getMonth() + 1, 1); renderCalendar(); });
+    calTitle = document.createElement('div');
+    calTitle.className = 'ltt-cal-title';
+    head.appendChild(next);
+    head.appendChild(calTitle);
+    head.appendChild(prev);
+
+    const gcal = document.createElement('button');
+    gcal.type = 'button';
+    gcal.className = 'ltt-cal-gcal';
+    gcal.textContent = 'افتح تقويم جوجل';
+    gcal.addEventListener('click', () => { window.open('https://calendar.google.com/', '_blank'); });
+
+    const dow = document.createElement('div');
+    dow.className = 'ltt-cal-dow';
+    AR_DAYS.forEach((name) => {
+      const c = document.createElement('span');
+      c.textContent = name.slice(0, 3);
+      dow.appendChild(c);
+    });
+
+    calGrid = document.createElement('div');
+    calGrid.className = 'ltt-cal-grid';
+
+    calList = document.createElement('div');
+    calList.className = 'ltt-cal-list';
+
+    calEl.appendChild(head);
+    calEl.appendChild(gcal);
+    calEl.appendChild(dow);
+    calEl.appendChild(calGrid);
+    calEl.appendChild(calList);
+    (document.body || document.documentElement).appendChild(calEl);
+    return calEl;
+  }
+
+  function renderCalendar() {
+    if (!calEl) return;
+    const items = readItems();
+    const byDate = {};
+    items.forEach((it) => { (byDate[it.date] = byDate[it.date] || []).push(it); });
+    calTitle.textContent = AR_MONTHS[calDate.getMonth()] + ' ' + calDate.getFullYear();
+
+    const first = new Date(calDate.getFullYear(), calDate.getMonth(), 1);
+    const start = new Date(first);
+    start.setDate(1 - ((first.getDay() + 1) % 7));
+    const todayIso = isoOf(new Date());
+
+    calGrid.textContent = '';
+    for (let i = 0; i < 42; i += 1) {
+      const day = new Date(start.getFullYear(), start.getMonth(), start.getDate() + i);
+      const iso = isoOf(day);
+      const cell = document.createElement('button');
+      cell.type = 'button';
+      cell.className = 'ltt-cal-day';
+      if (day.getMonth() !== calDate.getMonth()) cell.className += ' is-out';
+      if (iso === todayIso) cell.className += ' is-today';
+      if (iso === calPicked) cell.className += ' is-picked';
+      const num = document.createElement('span');
+      num.className = 'ltt-cal-num';
+      num.textContent = String(day.getDate());
+      cell.appendChild(num);
+      if (byDate[iso]) {
+        const dot = document.createElement('span');
+        dot.className = 'ltt-cal-dot';
+        dot.textContent = byDate[iso].length > 1 ? String(byDate[iso].length) : '';
+        cell.appendChild(dot);
+      }
+      cell.addEventListener('click', () => { calPicked = iso; renderCalendar(); });
+      calGrid.appendChild(cell);
+    }
+
+    if (!items.length) {
+      const hint = document.createElement('div');
+      hint.className = 'ltt-cal-empty';
+      hint.style.marginTop = '10px';
+      hint.textContent = 'لسه مفيش مواعيد ضفتها للتقويم. لما تعلّم «أضف في تقويم جوجل» في بند، هيظهر هنا.';
+      calGrid.appendChild(hint);
+    }
+
+    const dayItems = (byDate[calPicked] || []).slice()
+      .sort((a, b) => String(a.time || '').localeCompare(String(b.time || '')));
+    calList.textContent = '';
+    const cap = document.createElement('div');
+    cap.className = 'ltt-cal-daycap';
+    const picked = new Date(calPicked + 'T00:00:00');
+    cap.textContent = AR_DAYS[(picked.getDay() + 1) % 7] + ' ' + picked.getDate() + ' ' + AR_MONTHS[picked.getMonth()];
+    calList.appendChild(cap);
+    if (!dayItems.length) {
+      const empty = document.createElement('div');
+      empty.className = 'ltt-cal-empty';
+      empty.textContent = 'مفيش مواعيد في اليوم ده';
+      calList.appendChild(empty);
+      return;
+    }
+    dayItems.forEach((it) => {
+      const row = document.createElement('div');
+      row.className = 'ltt-cal-row' + (it.done ? ' is-done' : '');
+      const t = document.createElement('span');
+      t.className = 'ltt-cal-rowtitle';
+      t.textContent = it.title || '';
+      const tm = document.createElement('span');
+      tm.className = 'ltt-cal-rowtime';
+      tm.textContent = it.time ? it.time : '';
+      row.appendChild(t);
+      row.appendChild(tm);
+      calList.appendChild(row);
+    });
+  }
+
+  function showCalendar() {
+    buildCalendar();
+    calEl.style.display = 'flex';
+    renderCalendar();
+  }
+  function hideCalendar() {
+    if (calEl) calEl.style.display = 'none';
   }
 
   /* Build tag, shown small in the corner, plus a self-update: if the deployed
