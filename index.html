@@ -60,6 +60,11 @@
   let armTimer = null;
   let exitTimer = null;
 
+  let atHome = true;      /* the home screen with the tabs is showing */
+  let homeEl = null;
+  let depth = 0;          /* history entries above the first one */
+  let resetting = false;  /* we are walking back to the first entry ourselves */
+
   function pushGuard() {
     try { realPush(GUARD, ''); spare += 1; depth += 1; } catch (e) { /* history not writable */ }
   }
@@ -378,10 +383,6 @@
   syncWeekBtn();
 
   /* ---- home screen: two big tabs, and Back is layer-based from here on ---- */
-  let atHome = true;
-  let homeEl = null;
-  let depth = 0;          /* history entries above the first one */
-  let resetting = false;  /* we are walking back to the first entry ourselves */
 
   function buildHome() {
     if (homeEl) return homeEl;
