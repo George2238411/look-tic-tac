@@ -512,8 +512,9 @@
   }
   function enterScreen(which) {
     hideHome();
-    navGuard = Date.now() + 1200;  /* the app pops its own entry right after a route change */
     if (which === 'calendar') { showCalendar(); setTimeout(syncWeekBtn, 80); return; }
+    /* only a route change makes the app pop its own entry; the calendar has no route */
+    navGuard = Date.now() + 800;
     hideCalendar();
     if (which === 'week') location.hash = '#/week/all/' + isoOf(new Date());
     else location.hash = '#/';
