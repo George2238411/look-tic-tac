@@ -356,6 +356,18 @@
     '.ltt-cal-pm.is-on{background:#1E5B45;color:#f4efec}' +
     '.ltt-cal-grid{touch-action:pan-y}' +
     '.ltt-cal-rowerr{display:block;font-size:10px;color:#b03a2e;font-weight:700;margin-top:2px}' +
+    '.ltt-ghelp{position:fixed;inset-inline:10px;bottom:14px;z-index:10000;background:#fff;color:#3f3229;' +
+    'border-radius:16px;padding:12px 14px;box-shadow:0 10px 30px rgba(0,0,0,.25);font-size:13px;line-height:1.6;' +
+    'display:none}' +
+    '.ltt-ghelp.is-open{display:block}' +
+    '.ltt-ghelp p{margin:0 0 8px}' +
+    '.ltt-ghelp .ltt-ghelp-x{position:absolute;inset-inline-end:8px;top:6px;border:0;background:transparent;' +
+    'font-size:16px;color:#8a7a6e;cursor:pointer}' +
+    '.ltt-ghelp-row{display:flex;gap:8px;flex-wrap:wrap}' +
+    '.ltt-ghelp-row button{border:0;border-radius:999px;padding:9px 14px;font:inherit;font-size:13px;' +
+    'font-weight:800;cursor:pointer}' +
+    '.ltt-ghelp-go{background:#1E5B45;color:#f4efec}' +
+    '.ltt-ghelp-copy{background:#f0e6d6;color:#6b2f4a}' +
     /* the add panel: everything on one screen, no scrolling */
     '.tz-panel-wrap,.tz-panel-wrap .tz-panel{height:100dvh!important;max-height:100dvh!important}' +
     '.tz-panel-wrap .tz-panel{display:flex!important;flex-direction:column!important;' +
@@ -801,6 +813,8 @@
   }
   loadTok();
 
+  pickRedirectToken();
+
   function ensureGis() {
     if (gisPromise) return gisPromise;
     gisPromise = new Promise((res, rej) => {
@@ -846,7 +860,7 @@
     });
     /* a blocked or abandoned consent window must not hang the save */
     const timeout = new Promise((res, rej) => {
-      setTimeout(() => rej(new Error('timeout')), 90000);
+      setTimeout(() => rej(new Error('timeout')), 20000);
     });
     return Promise.race([ask, timeout]);
   }
@@ -1101,13 +1115,18 @@
     const leads = (picked.length ? picked : [60]).slice(0, 5);
     const payload = { title, date, leads };
     calAdd = false;
+    if (inAppBrowser()) {
+      /* Google blocks OAuth in embedded webviews: do not even try, just say it */
+      markItem(payload, () => showGoogleHelp('webview'));
+      return;
+    }
     /* ask Google now, while the tap is fresh: the consent window only opens then */
     const tokenPromise = gcalTokenNow();
     tokenPromise.catch(() => { /* handled below, the item still gets marked */ });
     markItem(payload, (item) => {
       tokenPromise
         .then((tok) => postEvent(item, tok))
-        .catch(() => showToast('اتحفظ، بس موافقة جوجل ماحصلتش — اسمح بالنوافذ المنبثقة وجرّب تاني'));
+        .catch(() => showGoogleHelp('timeout'));
     });
   }, true);
 
@@ -1122,7 +1141,103 @@
     }, 60);
   }, true);
 
-  const BUILD = 'v11';
+  /* ---- When Google refuses to run: in-app browsers and the installed app ----
+     Google blocks OAuth inside embedded webviews (Facebook, Instagram, WhatsApp,
+     Line), so opening the consent window there only ends on a blank page. Detect
+     it, keep the item saved, and tell him how to get to Chrome. */
+  function inAppBrowser() {
+    const ua = navigator.userAgent || '';
+    return /FBAN|FBAV|FB_IAB|Instagram|Line\/|WhatsApp|; wv\)/i.test(ua);
+  }
+  function isStandalone() {
+    try {
+      if (window.matchMedia && window.matchMedia('(display-mode: standalone)').matches) return true;
+    } catch (e) { /* older browser */ }
+    return navigator.standalone === true;
+  }
+  function appUrl() {
+    return location.origin + location.pathname;
+  }
+
+  let ghelpEl = null;
+  function showGoogleHelp(reason) {
+    try {
+      if (!ghelpEl) {
+        ghelpEl = document.createElement('div');
+        ghelpEl.className = 'ltt-ghelp';
+        ghelpEl.setAttribute('role', 'dialog');
+        const x = document.createElement('button');
+        x.type = 'button';
+        x.className = 'ltt-ghelp-x';
+        x.textContent = '✕';
+        x.addEventListener('click', () => { ghelpEl.className = 'ltt-ghelp'; });
+        const p = document.createElement('p');
+        const row = document.createElement('div');
+        row.className = 'ltt-ghelp-row';
+        const go = document.createElement('button');
+        go.type = 'button';
+        go.className = 'ltt-ghelp-go';
+        go.textContent = 'افتح في كروم';
+        go.addEventListener('click', () => {
+          const u = appUrl();
+          if (/android/i.test(navigator.userAgent)) {
+            location.href = 'intent://' + u.replace(/^https?:\/\//, '') +
+              '#Intent;scheme=https;package=com.android.chrome;end';
+          } else {
+            window.open(u, '_blank');
+          }
+        });
+        const copy = document.createElement('button');
+        copy.type = 'button';
+        copy.className = 'ltt-ghelp-copy';
+        copy.textContent = 'انسخ اللينك';
+        copy.addEventListener('click', () => {
+          const u = appUrl();
+          try {
+            if (navigator.clipboard && navigator.clipboard.writeText) {
+              navigator.clipboard.writeText(u).then(() => showToast('اتنسخ اللينك'), () => showToast(u));
+              return;
+            }
+          } catch (e) { /* fall through */ }
+          showToast(u);
+        });
+        row.appendChild(go);
+        row.appendChild(copy);
+        ghelpEl.appendChild(x);
+        ghelpEl.appendChild(p);
+        ghelpEl.appendChild(row);
+        (document.body || document.documentElement).appendChild(ghelpEl);
+      }
+      const msg = reason === 'webview'
+        ? 'جوجل بيمنع تسجيل الدخول من جوّه التطبيقات (فيسبوك/انستجرام/واتساب). البند اتحفظ عادي — افتح البرنامج في كروم وسجّل البند من هناك عشان يتضاف للتقويم.'
+        : 'جوجل مارجعش رد (النافذة اتقفلت أو اتحجبت). البند اتحفظ عادي — جرّب تفتح البرنامج في كروم، أو اسمح بالنوافذ المنبثقة وأعد المحاولة.';
+      ghelpEl.querySelector('p').textContent = msg;
+      ghelpEl.className = 'ltt-ghelp is-open';
+    } catch (e) { /* the item is saved either way */ }
+  }
+
+  /* the redirect path returns with the token in the hash */
+  function pickRedirectToken() {
+    try {
+      const h = location.hash || '';
+      if (h.indexOf('access_token=') < 0) return;
+      const q = {};
+      h.replace(/^#/, '').split('&').forEach((kv) => {
+        const i = kv.indexOf('=');
+        if (i > 0) q[kv.slice(0, i)] = decodeURIComponent(kv.slice(i + 1));
+      });
+      if (q.access_token) {
+        gToken = q.access_token;
+        gTokenExp = Date.now() + (Number(q.expires_in || 3600) * 1000);
+        gScope = String(q.scope || '');
+        saveTok();
+        showToast('تم تسجيل الدخول لجوجل — احفظ البند تاني');
+      }
+      if (history.replaceState) realReplace.call(history, history.state, '', location.pathname + location.search);
+    } catch (e) { /* ignore */ }
+  }
+
+  const BUILD = 'v12';
   try {
     const badge = document.createElement('div');
     badge.className = 'ltt-ver';
