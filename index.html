@@ -65,6 +65,24 @@
   let depth = 0;          /* history entries above the first one */
   let resetting = false;  /* we are walking back to the first entry ourselves */
 
+  /* ---- everything the chrome, the home screen and the calendar share.
+     Declared here, before any call that uses it: a let/const further down is
+     in the temporal dead zone and throws on first use. ---- */
+  const WEEK_RE = /#?\/?week\/all\/(\d{4})-(\d{2})-(\d{2})/;
+  const pad2 = (n) => (n < 10 ? '0' + n : '' + n);
+  const isoOf = (d) => d.getFullYear() + '-' + pad2(d.getMonth() + 1) + '-' + pad2(d.getDate());
+  const AR_MONTHS = ['يناير', 'فبراير', 'مارس', 'أبريل', 'مايو', 'يونيو',
+    'يوليو', 'أغسطس', 'سبتمبر', 'أكتوبر', 'نوفمبر', 'ديسمبر'];
+  const AR_DAYS = ['السبت', 'الأحد', 'الاثنين', 'الثلاثاء', 'الأربعاء', 'الخميس', 'الجمعة'];
+  const STORE_KEY = 'looktictac.v3';
+  let weekBtn = null;
+  let calEl = null;
+  let calGrid = null;
+  let calTitle = null;
+  let calList = null;
+  let calDate = new Date();
+  let calPicked = isoOf(new Date());
+
   function pushGuard() {
     try { realPush(GUARD, ''); spare += 1; depth += 1; } catch (e) { /* history not writable */ }
   }
@@ -345,16 +363,12 @@
   /* «العودة للأسبوع الحالي»: a way back to this week from any other week shown
      in the week schedule. A small pill above the bottom edge, in the app's own
      colours, and it disappears on the current week. */
-  const WEEK_RE = /#?\/?week\/all\/(\d{4})-(\d{2})-(\d{2})/;
-  const pad2 = (n) => (n < 10 ? '0' + n : '' + n);
-  const isoOf = (d) => d.getFullYear() + '-' + pad2(d.getMonth() + 1) + '-' + pad2(d.getDate());
   /* the app's week runs Saturday to Friday */
   function weekStartOf(d) {
     const x = new Date(d.getFullYear(), d.getMonth(), d.getDate());
     x.setDate(x.getDate() - ((x.getDay() + 1) % 7));
     return x;
   }
-  let weekBtn = null;
   function showWeekBtn(on) {
     if (!on) { if (weekBtn) weekBtn.style.display = 'none'; return; }
     if (!weekBtn) {
@@ -437,16 +451,6 @@
   }
 
   /* ---- «التقويم»: month view of the items George marked for Google Calendar ---- */
-  const AR_MONTHS = ['يناير', 'فبراير', 'مارس', 'أبريل', 'مايو', 'يونيو',
-    'يوليو', 'أغسطس', 'سبتمبر', 'أكتوبر', 'نوفمبر', 'ديسمبر'];
-  const AR_DAYS = ['السبت', 'الأحد', 'الاثنين', 'الثلاثاء', 'الأربعاء', 'الخميس', 'الجمعة'];
-  const STORE_KEY = 'looktictac.v3';
-  let calEl = null;
-  let calGrid = null;
-  let calTitle = null;
-  let calList = null;
-  let calDate = new Date();
-  let calPicked = isoOf(new Date());
 
   function readItems() {
     try {
