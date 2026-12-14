@@ -61,7 +61,7 @@
   let exitTimer = null;
 
   function pushGuard() {
-    try { realPush(GUARD, ''); spare += 1; } catch (e) { /* history not writable */ }
+    try { realPush(GUARD, ''); spare += 1; depth += 1; } catch (e) { /* history not writable */ }
   }
 
   /* One spare entry above the app, so a single press can never empty the stack. */
@@ -71,7 +71,7 @@
   }
 
   function pushLayer() {
-    try { realPush(LAYER, ''); layerHeld += 1; } catch (e) { /* the panel just stays open */ }
+    try { realPush(LAYER, ''); layerHeld += 1; depth += 1; } catch (e) { /* the panel just stays open */ }
   }
 
   /* Drop one of our panel entries without treating it as a Back press. */
@@ -115,6 +115,16 @@
     armed = true;
     drained = true;
     spare = 0;
+    /* walk back to the very first entry now, so the next press is the one that
+       leaves the app instead of stepping through older screens */
+    const n = depth;
+    depth = 0;
+    if (n > 0) {
+      resetting = true;
+      try { history.go(-n); } catch (e) { resetting = false; }
+      /* never let the flag outlive the step it was set for */
+      setTimeout(() => { resetting = false; }, 350);
+    }
     showToast('اضغط رجوع مرة تانية للخروج');
     clearTimeout(armTimer);
     armTimer = setTimeout(() => { armed = false; hideToast(); }, ARM_MS);
@@ -150,6 +160,7 @@
     clearTimeout(armTimer);
     exiting = true;
     spare = 0;
+    depth = 0;
     layerHeld = 0;
     appHeld = 0;
     hideToast();
@@ -177,6 +188,7 @@
     if (state && state.tzGuard) { ensureSpare(); return; }
     const out = realPush(state, title, url);
     appHeld += 1;
+    depth += 1;
     return out;
   };
 
@@ -192,36 +204,34 @@
   };
 
   window.addEventListener('popstate', (event) => {
+    if (resetting) { resetting = false; event.stopImmediatePropagation(); return; }
     if (ownPops > 0) { ownPops -= 1; event.stopImmediatePropagation(); ensureSpare(); return; }
 
-    if (appHeld > 0) { appHeld -= 1; return; }
+    event.stopImmediatePropagation();
+    if (depth > 0) depth -= 1;
+    if (spare > 0) spare -= 1;
 
-    if (layerHeld > 0) {
-      /* The press landed on one of our panel entries: close the panel. */
-      event.stopImmediatePropagation();
-      layerHeld -= 1;
-      armed = false;
-      clearTimeout(armTimer);
+    const wasArmed = armed;
+    armed = false;
+    clearTimeout(armTimer);
+    if (exiting) return;
+
+    /* Back is about layers, not about history: a panel closes, any inner screen
+       goes home, and only at home does a second press leave the app. */
+    if (layerHeld > 0 || layers() > 0) {
+      if (layerHeld > 0) layerHeld -= 1;
       closeTopLayer();
       syncLayers();
       return;
     }
 
-    if (spare > 0) spare -= 1;
-
-    if (!HOME()) {
-      /* A route screen: the app's own history decides where Back goes. */
-      armed = false;
-      clearTimeout(armTimer);
+    if (!atHome) {
       drained = false;
+      showHome();
+      ensureSpare();
       return;
     }
 
-    event.stopImmediatePropagation();
-    const wasArmed = armed;
-    armed = false;
-    clearTimeout(armTimer);
-    if (exiting) return;
     if (wasArmed) { leaveApp(); return; }
     armExit();
   }, true);
@@ -240,7 +250,16 @@
     '.ltt-weeknow{position:fixed;inset-inline:0;bottom:16px;margin:0 auto;display:none;' +
     'width:max-content;max-width:86vw;border:0;border-radius:999px;padding:10px 18px;' +
     'background:#1E5B45;color:#f4efec;font:inherit;font-size:15px;font-weight:700;' +
-    'box-shadow:0 8px 20px rgba(0,0,0,.22);z-index:9997;cursor:pointer}';
+    'box-shadow:0 8px 20px rgba(0,0,0,.22);z-index:9997;cursor:pointer}' +
+    '.ltt-home{position:fixed;inset:0;display:none;flex-direction:column;align-items:center;' +
+    'justify-content:center;gap:14px;background:#f4efec;z-index:9996;padding:24px}' +
+    '.ltt-home-title{font-size:30px;font-weight:800;color:#1E5B45;letter-spacing:.5px}' +
+    '.ltt-home-sub{font-size:14px;color:#7a6a5f;margin-bottom:10px}' +
+    '.ltt-home-btn{width:100%;max-width:340px;border:0;border-radius:22px;padding:22px 18px;' +
+    'font:inherit;font-size:20px;font-weight:800;color:#f4efec;cursor:pointer;' +
+    'box-shadow:0 10px 24px rgba(0,0,0,.18)}' +
+    '.ltt-home-btn-a{background:#1E5B45}' +
+    '.ltt-home-btn-b{background:#6b2f4a}';
   (document.head || document.documentElement).appendChild(style);
 
   function syncChrome() {
@@ -276,6 +295,7 @@
 
   syncChrome();
   syncLayers();  /* pushes the spare entry unconditionally: never trust a restored history.state */
+  showHome();
   if (folded) setTimeout(() => { ensureSpare(); syncChrome(); }, 200);
 
   /* Ask the browser to look for a newer offline copy now, so an installed
@@ -319,6 +339,7 @@
     weekBtn.style.display = 'block';
   }
   function syncWeekBtn() {
+    if (atHome) { showWeekBtn(false); return; }
     const m = WEEK_RE.exec(location.hash || '');
     if (!m) { showWeekBtn(false); return; }
     const shown = new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3]));
@@ -327,10 +348,59 @@
   }
   syncWeekBtn();
 
+  /* ---- home screen: two big tabs, and Back is layer-based from here on ---- */
+  let atHome = true;
+  let homeEl = null;
+  let depth = 0;          /* history entries above the first one */
+  let resetting = false;  /* we are walking back to the first entry ourselves */
+
+  function buildHome() {
+    if (homeEl) return homeEl;
+    homeEl = document.createElement('div');
+    homeEl.className = 'ltt-home';
+    const title = document.createElement('div');
+    title.className = 'ltt-home-title';
+    title.textContent = 'look tic tac';
+    const sub = document.createElement('div');
+    sub.className = 'ltt-home-sub';
+    sub.textContent = 'اختار الشاشة اللي تحبها';
+    const b1 = document.createElement('button');
+    b1.type = 'button';
+    b1.className = 'ltt-home-btn ltt-home-btn-a';
+    b1.textContent = 'تذكراتي';
+    const b2 = document.createElement('button');
+    b2.type = 'button';
+    b2.className = 'ltt-home-btn ltt-home-btn-b';
+    b2.textContent = 'جدول الأسبوع';
+    b1.addEventListener('click', () => { enterScreen('reminders'); });
+    b2.addEventListener('click', () => { enterScreen('week'); });
+    homeEl.appendChild(title);
+    homeEl.appendChild(sub);
+    homeEl.appendChild(b1);
+    homeEl.appendChild(b2);
+    (document.body || document.documentElement).appendChild(homeEl);
+    return homeEl;
+  }
+  function showHome() {
+    atHome = true;
+    const h = buildHome();
+    h.style.display = 'flex';
+  }
+  function hideHome() {
+    atHome = false;
+    if (homeEl) homeEl.style.display = 'none';
+  }
+  function enterScreen(which) {
+    hideHome();
+    if (which === 'week') location.hash = '#/week/all/' + isoOf(new Date());
+    else location.hash = '#/';
+    setTimeout(syncWeekBtn, 80);
+  }
+
   /* Build tag, shown small in the corner, plus a self-update: if the deployed
      version.json is newer than this copy, drop the offline copy and reload once so
      a phone stuck on an old copy heals itself. */
-  const BUILD = 'v7';
+  const BUILD = 'v8';
   try {
     const badge = document.createElement('div');
     badge.className = 'ltt-ver';
