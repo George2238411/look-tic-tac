@@ -15,8 +15,8 @@
 
   const GUARD = { lttBackGuard: 1 };
   const LAYER = { lttLayer: 1 };
-  const ARM_MS = 2200;   /* window in which a second press leaves the app */
-  const EXIT_MS = 500;   /* time given to the app to close itself */
+  const ARM_MS = 3000;   /* window in which a second press leaves the app */
+  const EXIT_MS = 700;   /* time given to the app to close itself */
 
   const HOME_OF = (hash) => !hash || hash === '#' || hash === '#/';
   const HOME = () => HOME_OF(location.hash);
@@ -87,22 +87,52 @@
 
   function armExit() {
     armed = true;
+    ensureSpare();  /* the first press never leaves: the spare goes back at once */
+    showToast('اضغط رجوع مرة تانية للخروج');
     clearTimeout(armTimer);
-    armTimer = setTimeout(() => { armed = false; ensureSpare(); }, ARM_MS);
+    armTimer = setTimeout(() => { armed = false; hideToast(); ensureSpare(); }, ARM_MS);
   }
 
-  /* The second press in a row: let the app go. On Android the press after this
-     one lands on the first history entry, which is what closes the app. */
+  /* A short hint, only while the app waits for the second press. */
+  let toastEl = null;
+  let toastTimer = null;
+  function showToast(text) {
+    try {
+      if (!toastEl) {
+        toastEl = document.createElement('div');
+        toastEl.className = 'ltt-back-toast';
+        toastEl.setAttribute('role', 'status');
+        (document.body || document.documentElement).appendChild(toastEl);
+      }
+      toastEl.textContent = text;
+      toastEl.style.opacity = '1';
+      clearTimeout(toastTimer);
+      toastTimer = setTimeout(() => { toastEl.style.opacity = '0'; }, 1800);
+    } catch (e) { /* no hint: Back still behaves the same */ }
+  }
+  function hideToast() {
+    clearTimeout(toastTimer);
+    if (toastEl) toastEl.style.opacity = '0';
+  }
+
+  /* The second press in a row: leave the app for real. Close the window where the
+     host allows it, then walk out of our own history entries in one step and let
+     Back carry the page out, which is what closes an installed app. */
   function leaveApp() {
     armed = false;
     clearTimeout(armTimer);
     exiting = true;
+    spare = 0;
+    layerHeld = 0;
+    appHeld = 0;
+    hideToast();
     try { window.close(); } catch (e) { /* installed app: not allowed */ }
-    setTimeout(() => { try { realBack(); } catch (e) { /* nothing behind us */ } }, 60);
+    setTimeout(() => { try { history.go(-3); } catch (e) { /* clamped to the first entry */ } }, 0);
+    setTimeout(() => { try { realBack(); } catch (e) { /* nothing behind us */ } }, 140);
     clearTimeout(exitTimer);
     exitTimer = setTimeout(() => {
       exiting = false;
-      drained = true;  /* stay on the first entry so the next press closes the app */
+      drained = true;  /* stay on the first entry: the next press closes the app */
     }, EXIT_MS);
   }
 
@@ -110,6 +140,7 @@
   function onInteract() {
     armed = false;
     clearTimeout(armTimer);
+    hideToast();
     drained = false;
     ensureSpare();
   }
@@ -172,7 +203,11 @@
   const style = document.createElement('style');
   style.textContent =
     '.tz-modal,.tz-exit-hint{display:none!important}' +
-    'html.ltt-home .tz-app-back{display:none!important}';
+    'html.ltt-home .tz-app-back{display:none!important}' +
+    '.ltt-back-toast{position:fixed;inset-inline:0;bottom:18px;margin:0 auto;width:max-content;' +
+    'max-width:88vw;background:rgba(30,91,69,.94);color:#f4efec;font-size:14px;line-height:1.6;' +
+    'padding:8px 16px;border-radius:999px;box-shadow:0 6px 18px rgba(0,0,0,.18);text-align:center;' +
+    'opacity:0;transition:opacity .25s ease;pointer-events:none;z-index:9999}';
   (document.head || document.documentElement).appendChild(style);
 
   function syncChrome() {
