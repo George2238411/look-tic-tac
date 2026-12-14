@@ -407,7 +407,7 @@
 
   const root = document.getElementById('root');
   if (root && window.MutationObserver) {
-    new MutationObserver(() => { syncChrome(); syncLayers(); syncWeekBtn(); ensureCalBox(); })
+    new MutationObserver(() => { syncChrome(); syncLayers(); syncWeekBtn(); ensureCalBox(); arrangeWeek(); })
       .observe(root, { childList: true, subtree: true });
   }
 
@@ -415,7 +415,7 @@
      untouched. A click fires after the gesture is over, so re-arming here is safe. */
   window.addEventListener('click', onInteract, { capture: true, passive: true });
   window.addEventListener('keydown', onInteract, { capture: true, passive: true });
-  window.addEventListener('hashchange', () => { syncChrome(); syncLayers(); syncWeekBtn(); });
+  window.addEventListener('hashchange', () => { syncChrome(); syncLayers(); syncWeekBtn(); arrangeWeek(); });
   window.addEventListener('pageshow', () => { drained = false; syncChrome(); syncLayers(); syncWeekBtn(); });
   window.addEventListener('focus', () => { drained = false; ensureSpare(); });
   document.addEventListener('visibilitychange', () => {
@@ -786,6 +786,55 @@
   /* Build tag, shown small in the corner, plus a self-update: if the deployed
      version.json is newer than this copy, drop the offline copy and reload once so
      a phone stuck on an old copy heals itself. */
+  /* ---- Week screen: today first, finished past days out of the way ----
+     His words: «الأيام اللي تخلص تطلع فوق ومتبانش، والنهارده يبان في الأول».
+     Style only: no nodes are moved, so React never fights this and the screen
+     cannot loop. A past day with something still open stays visible. */
+  let arrangingWeek = false;
+  function arrangeWeek() {
+    if (arrangingWeek) return;
+    const screen = document.querySelector('.tz-screen.tz-week-swipe');
+    if (!screen) return;
+    const cards = Array.prototype.slice.call(screen.querySelectorAll(':scope > .tz-weekcard'));
+    if (cards.length < 5) return;
+    const m = WEEK_RE.exec(location.hash || '');
+    if (!m) return;
+    arrangingWeek = true;
+    try {
+      if (screen.style.display !== 'flex') {
+        screen.style.display = 'flex';
+        screen.style.flexDirection = 'column';
+      }
+      const start = weekStartOf(new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3])));
+      const now = new Date();
+      const today = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+      const end = new Date(start.getTime());
+      end.setDate(end.getDate() + 6);
+      const allPast = end.getTime() < today.getTime();
+
+      Array.prototype.forEach.call(screen.children, (el) => {
+        let ord = '5';
+        if (el.classList.contains('tz-weeknav')) ord = '-5';
+        else if (el.classList.contains('tz-weekcard')) ord = el.classList.contains('is-today') ? '0' : '1';
+        if (el.style.order !== ord) el.style.order = ord;
+      });
+
+      cards.forEach((card, i) => {
+        const d = new Date(start.getTime());
+        d.setDate(d.getDate() + i);
+        let hide = false;
+        if (!allPast && d.getTime() < today.getTime()) {
+          const open = Array.prototype.some.call(card.querySelectorAll('button'),
+            (b) => /^تم:/.test((b.textContent || '').trim()));
+          hide = !open;   /* finished past day: gone. Still open: stays. */
+        }
+        const want = hide ? 'none' : '';
+        if (card.style.display !== want) card.style.display = want;
+      });
+    } catch (e) { /* leave the week exactly as the app drew it */ }
+    arrangingWeek = false;
+  }
+
   /* ---- Google Calendar: only the items George marks himself ----
      The token lives in memory only (client-side token model, no secret, no refresh
      token). Nothing is ever added automatically: an event is created only when he
