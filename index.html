@@ -366,6 +366,8 @@
     '.ltt-ghelp-row{display:flex;gap:8px;flex-wrap:wrap}' +
     '.ltt-ghelp-row button{border:0;border-radius:999px;padding:9px 14px;font:inherit;font-size:13px;' +
     'font-weight:800;cursor:pointer}' +
+    '.ltt-weekpast{display:block;margin:4px 0 8px;padding:5px 12px;border-radius:999px;background:#f0e6d6;' +
+    'color:#6b2f4a;font-size:12px;font-weight:800;width:max-content}' +
     '.ltt-ghelp-go{background:#1E5B45;color:#f4efec}' +
     '.ltt-ghelp-copy{background:#f0e6d6;color:#6b2f4a}' +
     /* the add panel: everything on one screen, no scrolling */
@@ -405,7 +407,7 @@
 
   const root = document.getElementById('root');
   if (root && window.MutationObserver) {
-    new MutationObserver(() => { syncChrome(); syncLayers(); syncWeekBtn(); ensureCalBox(); })
+    new MutationObserver(() => { syncChrome(); syncLayers(); syncWeekBtn(); ensureCalBox(); arrangeWeek(); })
       .observe(root, { childList: true, subtree: true });
   }
 
@@ -784,6 +786,58 @@
   /* Build tag, shown small in the corner, plus a self-update: if the deployed
      version.json is newer than this copy, drop the offline copy and reload once so
      a phone stuck on an old copy heals itself. */
+  /* ---- Week screen: today first, finished past days out of the way ----
+     His words: «الأيام اللي تخلص تطلع فوق ومتبانش، والنهارده يبان في الأول».
+     A past day with something still open stays: nothing unfinished gets hidden. */
+  let weekNoteEl = null;
+  function arrangeWeek() {
+    const screen = document.querySelector('.tz-screen.tz-week-swipe');
+    if (!screen) { weekNoteEl = null; return; }
+    const cards = Array.prototype.slice.call(screen.querySelectorAll(':scope > .tz-weekcard'));
+    if (cards.length < 5) return;
+    const m = WEEK_RE.exec(location.hash || '');
+    if (!m) return;
+    const start = weekStartOf(new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3])));
+    const now = new Date();
+    const today = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+    const end = new Date(start.getTime());
+    end.setDate(end.getDate() + 6);
+    const allPast = end.getTime() < today.getTime();
+
+    let todayCard = null;
+    cards.forEach((card, i) => {
+      const d = new Date(start.getTime());
+      d.setDate(d.getDate() + i);
+      const isToday = d.getTime() === today.getTime();
+      if (isToday) todayCard = card;
+      let hide = false;
+      if (!allPast && d.getTime() < today.getTime()) {
+        const open = Array.prototype.some.call(card.querySelectorAll('button'),
+          (b) => /^تم:/.test((b.textContent || '').trim()));
+        hide = !open;   /* finished past day: gone. Still open: stays. */
+      }
+      const want = hide ? 'none' : '';
+      if (card.style.display !== want) card.style.display = want;
+    });
+
+    if (todayCard && screen.firstElementChild !== todayCard) {
+      try { screen.insertBefore(todayCard, screen.firstElementChild); } catch (e) { /* keep order */ }
+    }
+
+    /* a whole week in the past keeps its days, with a small marker */
+    if (allPast) {
+      if (!weekNoteEl || !screen.contains(weekNoteEl)) {
+        weekNoteEl = document.createElement('div');
+        weekNoteEl.className = 'ltt-weekpast';
+        weekNoteEl.textContent = 'أسبوع فات';
+        try { screen.insertBefore(weekNoteEl, screen.firstElementChild); } catch (e) { /* ignore */ }
+      }
+    } else if (weekNoteEl && weekNoteEl.parentElement) {
+      weekNoteEl.parentElement.removeChild(weekNoteEl);
+      weekNoteEl = null;
+    }
+  }
+
   /* ---- Google Calendar: only the items George marks himself ----
      The token lives in memory only (client-side token model, no secret, no refresh
      token). Nothing is ever added automatically: an event is created only when he
@@ -1120,6 +1174,11 @@
       markItem(payload, () => showGoogleHelp('webview'));
       return;
     }
+    if (firefoxMobile()) {
+      /* Firefox on Android blocks the popup by default: say it, keep the item */
+      markItem(payload, () => showGoogleHelp('firefox'));
+      return;
+    }
     /* ask Google now, while the tap is fresh: the consent window only opens then */
     const tokenPromise = gcalTokenNow();
     tokenPromise.catch(() => { /* handled below, the item still gets marked */ });
@@ -1145,6 +1204,10 @@
      Google blocks OAuth inside embedded webviews (Facebook, Instagram, WhatsApp,
      Line), so opening the consent window there only ends on a blank page. Detect
      it, keep the item saved, and tell him how to get to Chrome. */
+  function firefoxMobile() {
+    const ua = navigator.userAgent || '';
+    return /Firefox|FxiOS/i.test(ua) && /Android/i.test(ua);
+  }
   function inAppBrowser() {
     const ua = navigator.userAgent || '';
     return /FBAN|FBAV|FB_IAB|Instagram|Line\/|WhatsApp|; wv\)/i.test(ua);
@@ -1203,6 +1266,25 @@
         });
         row.appendChild(go);
         row.appendChild(copy);
+        const redir = document.createElement('button');
+        redir.type = 'button';
+        redir.className = 'ltt-ghelp-copy';
+        redir.textContent = 'جرّب تسجيل الدخول بالتحويل';
+        redir.addEventListener('click', () => {
+          /* ux_mode redirect leaves the app and comes back with the token in the hash.
+             Only by his own tap, never on its own. */
+          ensureGis().then(() => {
+            const c = google.accounts.oauth2.initTokenClient({
+              client_id: GCAL_ID,
+              scope: GCAL_SCOPE,
+              ux_mode: 'redirect',
+              redirect_uri: appUrl(),
+              callback: () => {},
+            });
+            c.requestAccessToken({ prompt: '' });
+          }).catch(() => showToast('جوجل مش متاح دلوقتي'));
+        });
+        row.appendChild(redir);
         ghelpEl.appendChild(x);
         ghelpEl.appendChild(p);
         ghelpEl.appendChild(row);
@@ -1210,7 +1292,9 @@
       }
       const msg = reason === 'webview'
         ? 'جوجل بيمنع تسجيل الدخول من جوّه التطبيقات (فيسبوك/انستجرام/واتساب). البند اتحفظ عادي — افتح البرنامج في كروم وسجّل البند من هناك عشان يتضاف للتقويم.'
-        : 'جوجل مارجعش رد (النافذة اتقفلت أو اتحجبت). البند اتحفظ عادي — جرّب تفتح البرنامج في كروم، أو اسمح بالنوافذ المنبثقة وأعد المحاولة.';
+        : (reason === 'firefox'
+          ? 'فايرفوكس على الأندرويد بيحجب النوافذ المنبثقة، فنافذة جوجل مابتفتحش. البند اتحفظ عادي — افتح البرنامج في كروم عشان تضيفه للتقويم.'
+          : 'جوجل مارجعش رد (النافذة اتقفلت أو اتحجبت). البند اتحفظ عادي — جرّب تفتح البرنامج في كروم، أو اسمح بالنوافذ المنبثقة وأعد المحاولة.');
       ghelpEl.querySelector('p').textContent = msg;
       ghelpEl.className = 'ltt-ghelp is-open';
     } catch (e) { /* the item is saved either way */ }
