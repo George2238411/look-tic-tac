@@ -652,7 +652,7 @@
   /* Must run inside the click: the browser only opens the consent window while the
      tap is still fresh, so the GIS script is preloaded when the panel opens. */
   function gcalTokenNow() {
-    return new Promise((res, rej) => {
+    const ask = new Promise((res, rej) => {
       if (gToken && Date.now() < gTokenExp - 60000) { res(gToken); return; }
       if (!(window.google && google.accounts && google.accounts.oauth2)) { rej(new Error('gis')); return; }
       if (!gisClient) {
@@ -670,6 +670,11 @@
       }
       gisClient.requestAccessToken({ prompt: gToken ? '' : 'consent' });
     });
+    /* a blocked or abandoned consent window must not hang the save */
+    const timeout = new Promise((res, rej) => {
+      setTimeout(() => rej(new Error('timeout')), 90000);
+    });
+    return Promise.race([ask, timeout]);
   }
 
   function panelField(labelText) {
