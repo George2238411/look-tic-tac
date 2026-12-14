@@ -84,6 +84,12 @@
   let calDate = new Date();
   let calPicked = isoOf(new Date());
   let calHint = null;
+  let calAdd = false;      /* George ticked «أضف في تقويم جوجل كمان» */
+  let calLead = 60;        /* popup minutes before the event */
+  let gToken = '';
+  let gTokenExp = 0;
+  let gisPromise = null;
+  let gisClient = null;
 
   function pushGuard() {
     try { realPush(GUARD, ''); spare += 1; depth += 1; } catch (e) { /* history not writable */ }
@@ -333,7 +339,7 @@
 
   const root = document.getElementById('root');
   if (root && window.MutationObserver) {
-    new MutationObserver(() => { syncChrome(); syncLayers(); syncWeekBtn(); })
+    new MutationObserver(() => { syncChrome(); syncLayers(); syncWeekBtn(); ensureCalBox(); })
       .observe(root, { childList: true, subtree: true });
   }
 
@@ -612,7 +618,273 @@
   /* Build tag, shown small in the corner, plus a self-update: if the deployed
      version.json is newer than this copy, drop the offline copy and reload once so
      a phone stuck on an old copy heals itself. */
-  const BUILD = 'v8';
+  /* ---- Google Calendar: only the items George marks himself ----
+     The token lives in memory only (client-side token model, no secret, no refresh
+     token). Nothing is ever added automatically: an event is created only when he
+     ticks «أضف في تقويم جوجل كمان» in the add screen of a dated item. */
+  const GCAL_ID = '695132714470-hrnr161p3s3q9v32icvvqecoa83qnfk0.apps.googleusercontent.com';
+  const GCAL_SCOPE = 'https://www.googleapis.com/auth/calendar.events';
+  const GCAL_TZ = 'Africa/Cairo';
+  const LEAD_CHOICES = [
+    { label: 'أسبوع', minutes: 10080 },
+    { label: 'يومين', minutes: 2880 },
+    { label: 'يوم', minutes: 1440 },
+    { label: 'ساعتين', minutes: 120 },
+    { label: 'ساعة', minutes: 60 },
+  ];
+
+  function ensureGis() {
+    if (gisPromise) return gisPromise;
+    gisPromise = new Promise((res, rej) => {
+      if (window.google && google.accounts && google.accounts.oauth2) { res(); return; }
+      const sc = document.createElement('script');
+      sc.src = 'https://accounts.google.com/gsi/client';
+      sc.async = true;
+      sc.defer = true;
+      sc.onload = () => res();
+      sc.onerror = () => rej(new Error('gis'));
+      (document.head || document.documentElement).appendChild(sc);
+    });
+    return gisPromise;
+  }
+
+  /* Must run inside the click: the browser only opens the consent window while the
+     tap is still fresh, so the GIS script is preloaded when the panel opens. */
+  function gcalTokenNow() {
+    return new Promise((res, rej) => {
+      if (gToken && Date.now() < gTokenExp - 60000) { res(gToken); return; }
+      if (!(window.google && google.accounts && google.accounts.oauth2)) { rej(new Error('gis')); return; }
+      if (!gisClient) {
+        gisClient = google.accounts.oauth2.initTokenClient({
+          client_id: GCAL_ID,
+          scope: GCAL_SCOPE,
+          callback: (r) => {
+            if (r && r.access_token) {
+              gToken = r.access_token;
+              gTokenExp = Date.now() + (Number(r.expires_in || 3600) * 1000);
+              res(gToken);
+            } else { rej(new Error('no-token')); }
+          },
+        });
+      }
+      gisClient.requestAccessToken({ prompt: gToken ? '' : 'consent' });
+    });
+  }
+
+  function panelField(labelText) {
+    const fields = Array.from(document.querySelectorAll('.tz-panel-wrap .tz-field'));
+    return fields.find((f) => {
+      const l = f.querySelector('.tz-field-label');
+      return l && (l.textContent || '').indexOf(labelText) >= 0;
+    }) || null;
+  }
+
+  /* The item's own «فكّرني قبلها» becomes the default alert for the event. */
+  function leadFromPanel() {
+    const f = panelField('فكّرني قبلها');
+    if (!f) return null;
+    const on = Array.from(f.querySelectorAll('button.tz-chip'))
+      .find((b) => b.getAttribute('aria-pressed') === 'true');
+    if (!on) return null;
+    const t = (on.textContent || '').trim();
+    if (t === 'بدون') return 0;
+    const map = { '١٥ د': 15, '٣٠ د': 30, 'ساعة': 60, 'ساعتين': 120, 'يوم': 1440, 'يومين': 2880, 'أسبوع': 10080, 'أسبوعين': 20160 };
+    return map[t] === undefined ? null : map[t];
+  }
+
+  function markCalChip() {
+    if (!calBox) return;
+    const chips = calBox.querySelectorAll('button.tz-chip');
+    Array.prototype.forEach.call(chips, (b) => {
+      const on = Number(b.getAttribute('data-min')) === Number(calLead);
+      b.className = 'tz-chip' + (on ? ' is-on' : '');
+      b.setAttribute('aria-pressed', on ? 'true' : 'false');
+    });
+  }
+
+  function buildCalBox() {
+    const box = document.createElement('section');
+    box.className = 'tz-block ltt-gcal-block';
+    const head = document.createElement('h3');
+    head.className = 'tz-block-title';
+    head.textContent = 'تقويم جوجل';
+    const row = document.createElement('label');
+    row.className = 'tz-field ltt-gcal-row';
+    const cb = document.createElement('input');
+    cb.type = 'checkbox';
+    cb.id = 'ltt-gcal-add';
+    cb.checked = calAdd;
+    cb.addEventListener('change', () => {
+      calAdd = !!cb.checked;
+      if (calAdd) { ensureGis().catch(() => {}); }
+      markCalChip();
+      const leadRow = box.querySelector('.ltt-gcal-lead');
+      if (leadRow) leadRow.style.display = calAdd ? '' : 'none';
+    });
+    const txt = document.createElement('span');
+    txt.textContent = 'أضف في تقويم جوجل كمان';
+    row.appendChild(cb);
+    row.appendChild(txt);
+    box.appendChild(head);
+    box.appendChild(row);
+
+    const leadField = document.createElement('div');
+    leadField.className = 'tz-field ltt-gcal-lead';
+    if (!calAdd) leadField.style.display = 'none';
+    const lab = document.createElement('span');
+    lab.className = 'tz-field-label';
+    lab.textContent = 'التنبيه قبلها';
+    const chips = document.createElement('div');
+    chips.className = 'tz-chips';
+    LEAD_CHOICES.forEach((c) => {
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.className = 'tz-chip';
+      b.setAttribute('data-min', String(c.minutes));
+      b.textContent = c.label;
+      b.addEventListener('click', (ev) => {
+        ev.preventDefault();
+        calLead = c.minutes;
+        markCalChip();
+      });
+      chips.appendChild(b);
+    });
+    leadField.appendChild(lab);
+    leadField.appendChild(chips);
+    box.appendChild(leadField);
+
+    const hint = document.createElement('p');
+    hint.className = 'tz-hint';
+    hint.textContent = 'مفيش إضافة تلقائية: البنود اللي تعلّمها هنا بس هي اللي بتظهر في تاب «التقويم» وتتضاف في تقويم جوجل.';
+    box.appendChild(hint);
+    return box;
+  }
+
+  /* The panel is React's: keep our block in place across its redraws. */
+  function ensureCalBox() {
+    const body = document.querySelector('.tz-panel-wrap .tz-panel-body');
+    if (!body || !document.querySelector('#tz-date-input')) {
+      calBox = null;
+      return;
+    }
+    if (calBox && body.contains(calBox)) return;
+    if (!calBox) calBox = buildCalBox();
+    body.appendChild(calBox);
+    markCalChip();
+  }
+
+  function readStore() {
+    try { return JSON.parse(localStorage.getItem(STORE_KEY) || '{}') || {}; } catch (e) { return {}; }
+  }
+  function writeStore(d) {
+    try { localStorage.setItem(STORE_KEY, JSON.stringify(d)); } catch (e) { /* full or blocked */ }
+  }
+
+  function localStamp(d) {
+    return d.getFullYear() + '-' + pad2(d.getMonth() + 1) + '-' + pad2(d.getDate()) +
+      'T' + pad2(d.getHours()) + ':' + pad2(d.getMinutes()) + ':00';
+  }
+
+  function postEvent(item, tok) {
+    const body = { summary: item.title || 'تذكير', description: item.note || '' };
+    if (item.time && /^\d{2}:\d{2}/.test(item.time)) {
+      const start = new Date(item.date + 'T' + item.time + ':00');
+      const end = new Date(start.getTime() + 60 * 60 * 1000);
+      body.start = { dateTime: localStamp(start), timeZone: GCAL_TZ };
+      body.end = { dateTime: localStamp(end), timeZone: GCAL_TZ };
+    } else {
+      const d = new Date(item.date + 'T00:00:00');
+      d.setDate(d.getDate() + 1);
+      body.start = { date: item.date };
+      body.end = { date: isoOf(d) };
+    }
+    const lead = Number(item.calLead);
+    if (isFinite(lead) && lead > 0) {
+      body.reminders = { useDefault: false, overrides: [{ method: 'popup', minutes: lead }] };
+    }
+    return fetch('https://www.googleapis.com/calendar/v3/calendars/primary/events', {
+      method: 'POST',
+      headers: { Authorization: 'Bearer ' + tok, 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+    }).then((r) => {
+      if (!r.ok) throw new Error('http ' + r.status);
+      return r.json();
+    }).then((j) => {
+      const d = readStore();
+      (d.week || []).forEach((it) => {
+        if (it && it.id === item.id) { it.calEventId = j.id; }
+      });
+      writeStore(d);
+      showToast('اتضاف في تقويم جوجل');
+      return j;
+    }).catch(() => {
+      showToast('اتحفظ، بس الإضافة للتقويم ما تمتش');
+    });
+  }
+
+  /* Wait for the app to write the new item, then mark it and push the event. */
+  function markAndPost(payload, tok) {
+    const started = Date.now();
+    const tick = () => {
+      const d = readStore();
+      const list = Array.isArray(d.week) ? d.week : [];
+      let found = null;
+      for (let i = list.length - 1; i >= 0; i -= 1) {
+        const it = list[i];
+        if (!it || it.cal) continue;
+        if (it.date !== payload.date) continue;
+        if ((it.title || '').trim() !== payload.title) continue;
+        found = it;
+        break;
+      }
+      if (found) {
+        found.cal = true;
+        found.calLead = payload.lead;
+        writeStore(d);
+        if (calEl && getComputedStyle(calEl).display !== 'none') renderCalendar();
+        postEvent(found, tok);
+        return;
+      }
+      if (Date.now() - started < 4000) { setTimeout(tick, 150); return; }
+      showToast('اتحفظ، بس الإضافة للتقويم ما تمتش');
+    };
+    setTimeout(tick, 120);
+  }
+
+  /* Save clicked in the dated add panel with the box ticked. */
+  document.addEventListener('click', (ev) => {
+    const t = ev.target;
+    if (!t || !t.closest) return;
+    const btn = t.closest('.tz-panel-wrap .tz-btn.is-primary');
+    if (!btn || !calAdd) return;
+    const panel = btn.closest('.tz-panel-wrap');
+    const titleEl = panel.querySelector('#tz-title-input');
+    const dateEl = panel.querySelector('#tz-date-input');
+    const noteEl = panel.querySelector('#tz-note-input');
+    const title = titleEl ? (titleEl.value || '').trim() : '';
+    const date = dateEl ? (dateEl.value || '') : '';
+    if (!title || !date) return;
+    const payload = { title, date, lead: calLead };
+    gcalTokenNow().then((tok) => {
+      calAdd = false;
+      markAndPost(payload, tok);
+    }).catch(() => {
+      showToast('اتحفظ، بس الإضافة للتقويم ما تمتش');
+    });
+  }, true);
+
+  /* Preload the Google script as soon as a dated panel opens, so the consent
+     window opens on the tap itself instead of after a network wait. */
+  document.addEventListener('click', (ev) => {
+    const t = ev.target;
+    if (!t || !t.closest) return;
+    if (t.closest('.tz-panel-wrap')) return;
+    setTimeout(() => {
+      if (document.querySelector('#tz-date-input')) ensureGis().catch(() => {});
+    }, 60);
+  }, true);
+
+  const BUILD = 'v9';
   try {
     const badge = document.createElement('div');
     badge.className = 'ltt-ver';
