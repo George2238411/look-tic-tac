@@ -83,6 +83,7 @@
   let calList = null;
   let calDate = new Date();
   let calPicked = isoOf(new Date());
+  let calHint = null;
 
   function pushGuard() {
     try { realPush(GUARD, ''); spare += 1; depth += 1; } catch (e) { /* history not writable */ }
@@ -525,6 +526,7 @@
 
   function renderCalendar() {
     if (!calEl) return;
+    if (calHint) { calHint.remove(); calHint = null; }
     const items = readItems();
     const byDate = {};
     items.forEach((it) => { (byDate[it.date] = byDate[it.date] || []).push(it); });
@@ -564,7 +566,8 @@
       hint.className = 'ltt-cal-empty';
       hint.style.marginTop = '10px';
       hint.textContent = 'لسه مفيش مواعيد ضفتها للتقويم. لما تعلّم «أضف في تقويم جوجل» في بند، هيظهر هنا.';
-      calGrid.appendChild(hint);
+      calEl.insertBefore(hint, calList);   /* not inside the 7-column grid */
+      calHint = hint;
     }
 
     const dayItems = (byDate[calPicked] || []).slice()
