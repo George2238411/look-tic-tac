@@ -64,6 +64,7 @@
   let homeEl = null;
   let depth = 0;          /* history entries above the first one */
   let resetting = false;  /* we are walking back to the first entry ourselves */
+  let navGuard = 0;      /* ms timestamp: the app is still settling after a screen change */
 
   /* ---- everything the chrome, the home screen and the calendar share.
      Declared here, before any call that uses it: a let/const further down is
@@ -229,6 +230,16 @@
   window.addEventListener('popstate', (event) => {
     if (resetting) { resetting = false; event.stopImmediatePropagation(); return; }
     if (ownPops > 0) { ownPops -= 1; event.stopImmediatePropagation(); ensureSpare(); return; }
+    /* The app answers a route change with its own history pop. That is not the
+       user pressing Back, so it must never send us to the home screen. */
+    if (navGuard && Date.now() < navGuard) {
+      navGuard = 0;
+      if (depth > 0) depth -= 1;
+      if (spare > 0) spare -= 1;
+      event.stopImmediatePropagation();
+      ensureSpare();
+      return;
+    }
 
     event.stopImmediatePropagation();
     if (depth > 0) depth -= 1;
@@ -443,6 +454,7 @@
   }
   function enterScreen(which) {
     hideHome();
+    navGuard = Date.now() + 1200;  /* the app pops its own entry right after a route change */
     if (which === 'calendar') { showCalendar(); setTimeout(syncWeekBtn, 80); return; }
     hideCalendar();
     if (which === 'week') location.hash = '#/week/all/' + isoOf(new Date());
