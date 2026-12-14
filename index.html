@@ -782,12 +782,15 @@
 
   function loadTok() {
     try {
-      const j = JSON.parse(sessionStorage.getItem('lttGtok') || 'null');
+      /* the token outlives a reload and an app restart until it expires: one consent,
+         not one per visit */
+
+      const j = JSON.parse(localStorage.getItem('lttGtok') || 'null');
       if (j && j.t && Date.now() < Number(j.e) - 60000) { gToken = j.t; gTokenExp = Number(j.e); }
     } catch (e) { /* no saved token */ }
   }
   function saveTok() {
-    try { sessionStorage.setItem('lttGtok', JSON.stringify({ t: gToken, e: gTokenExp })); } catch (e) { /* ignore */ }
+    try { localStorage.setItem('lttGtok', JSON.stringify({ t: gToken, e: gTokenExp })); } catch (e) { /* ignore */ }
   }
   loadTok();
 
