@@ -1,4 +1,4 @@
-const CACHE = 'looktictac-v8';
+const CACHE = 'looktictac-v9';
 const SHELL = [
     './',
     './index.html',
