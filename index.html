@@ -703,6 +703,16 @@
       calHint = hint;
     }
 
+    let last = null;
+    try { last = JSON.parse(localStorage.getItem('lttGcalLast') || 'null'); } catch (e) { last = null; }
+    if (last && last.ok === false) {
+      const dbg = document.createElement('div');
+      dbg.className = 'ltt-cal-rowerr';
+      dbg.style.marginTop = '8px';
+      dbg.textContent = 'آخر محاولة لجوجل: ' + last.status + ' — ' + String(last.body || '').slice(0, 160);
+      calList.appendChild(dbg);
+    }
+
     const dayItems = (byDate[calPicked] || []).slice()
       .sort((a, b) => String(a.time || '').localeCompare(String(b.time || '')));
     calList.textContent = '';
@@ -986,6 +996,13 @@
     }).then((r) => r.text().then((txt) => {
       let j = null;
       try { j = JSON.parse(txt); } catch (e) { /* not json */ }
+      /* keep the real answer where it can be read later, not only in a toast */
+      try {
+        localStorage.setItem('lttGcalLast', JSON.stringify({
+          at: Date.now(), status: r.status, ok: r.ok, body: String(txt).slice(0, 300),
+        }));
+      } catch (e) { /* ignore */ }
+      console.info('google calendar ' + r.status, String(txt).slice(0, 300));
       if (!r.ok) {
         const m = (j && j.error && (j.error.message || j.error.status)) || txt.slice(0, 120) || 'HTTP ' + r.status;
         const err = new Error(r.status + ' — ' + m);
