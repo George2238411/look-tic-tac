@@ -84,9 +84,12 @@
   let calDate = new Date();
   let calPicked = isoOf(new Date());
   let calHint = null;
+  let calPicker = null;
+  let calPYear = null;
+  let calPickYear = null;
   let calAdd = false;      /* George ticked «أضف في تقويم جوجل كمان» */
   let calBox = null;       /* our block inside the add panel */
-  let calLead = 60;        /* popup minutes before the event */
+  let calLeads = [];       /* popup minutes before the event (multi) */
   let gToken = '';
   let gTokenExp = 0;
   let gisPromise = null;
@@ -330,7 +333,40 @@
     '.ltt-cal-row.is-done{opacity:.55;text-decoration:line-through}' +
     '.ltt-cal-rowtitle{font-size:14px;color:#3f3229}' +
     '.ltt-cal-rowtime{font-size:12px;color:#8a7a6e;white-space:nowrap}' +
-    '.ltt-cal-empty{font-size:13px;color:#8a7a6e;line-height:1.6}';
+    '.ltt-cal-empty{font-size:13px;color:#8a7a6e;line-height:1.6}' +
+    '.ltt-cal-tools{display:flex;align-items:center;gap:8px;flex-wrap:wrap}' +
+    '.ltt-cal-today{border:0;border-radius:999px;padding:7px 14px;background:#fff;color:#1E5B45;' +
+    'font:inherit;font-size:13px;font-weight:800;box-shadow:0 2px 8px rgba(0,0,0,.08);cursor:pointer}' +
+    '.ltt-cal-title{cursor:pointer}' +
+    '.ltt-cal-picker{display:none;flex-direction:column;gap:8px;background:#fff;border-radius:14px;' +
+    'padding:10px;box-shadow:0 8px 20px rgba(0,0,0,.10)}' +
+    '.ltt-cal-picker.is-open{display:flex}' +
+    '.ltt-cal-pyear{display:flex;align-items:center;justify-content:center;gap:14px;font-weight:800;color:#1E5B45}' +
+    '.ltt-cal-pmonths{display:grid;grid-template-columns:repeat(4,1fr);gap:6px}' +
+    '.ltt-cal-pm{border:0;border-radius:10px;padding:8px 0;background:#f4efec;color:#3f3229;' +
+    'font:inherit;font-size:13px;font-weight:700;cursor:pointer}' +
+    '.ltt-cal-pm.is-on{background:#1E5B45;color:#f4efec}' +
+    '.ltt-cal-grid{touch-action:pan-y}' +
+    /* the add panel: everything on one screen, no scrolling */
+    '.tz-panel-wrap .tz-panel-body{padding:8px 10px 6px!important;gap:7px!important;display:flex!important;' +
+    'flex-direction:column!important;overflow:visible!important}' +
+    '.tz-panel-wrap .tz-block{padding:7px 9px!important;gap:5px!important;margin:0!important;' +
+    'border-radius:12px!important}' +
+    '.tz-panel-wrap .tz-block-title{font-size:11.5px!important;margin:0!important;line-height:1.2!important}' +
+    '.tz-panel-wrap .tz-field{gap:2px!important}' +
+    '.tz-panel-wrap .tz-field-label{font-size:10.5px!important;line-height:1.2!important}' +
+    '.tz-panel-wrap .tz-input{padding:6px 9px!important;font-size:13px!important;height:32px!important;' +
+    'border-radius:10px!important}' +
+    '.tz-panel-wrap .tz-chips{gap:4px!important}' +
+    '.tz-panel-wrap .tz-chip{padding:3px 8px!important;font-size:11.5px!important;line-height:1.35!important;' +
+    'min-height:0!important;border-radius:999px!important}' +
+    '.tz-panel-wrap .tz-solo{gap:6px!important;display:flex!important}' +
+    '.tz-panel-wrap .tz-solo>*{flex:1 1 0!important;min-width:0!important}' +
+    '.tz-panel-wrap .tz-hint{font-size:10px!important;line-height:1.3!important;margin:0!important}' +
+    '.tz-panel-wrap .tz-panel-head{padding:8px 10px!important}' +
+    '.tz-panel-wrap .tz-panel-title{font-size:14px!important}' +
+    '.tz-panel-wrap .tz-panel-actions{padding:8px 10px!important;gap:8px!important}' +
+    '.tz-panel-wrap .tz-btn{padding:9px 12px!important;font-size:14px!important}';
   (document.head || document.documentElement).appendChild(style);
 
   function syncChrome() {
@@ -398,8 +434,11 @@
       weekBtn.addEventListener('click', (ev) => {
         ev.preventDefault();
         ev.stopPropagation();
+        /* the app pops its own history entry after a route change: without this the
+           pop reads as a Back press and throws him out to the home screen */
+        navGuard = Date.now() + 1200;
         location.hash = '#/week/all/' + isoOf(new Date());
-        setTimeout(syncWeekBtn, 80);
+        setTimeout(syncWeekBtn, 120);
       });
       (document.body || document.documentElement).appendChild(weekBtn);
     }
@@ -498,15 +537,71 @@
     next.addEventListener('click', () => { calDate = new Date(calDate.getFullYear(), calDate.getMonth() + 1, 1); renderCalendar(); });
     calTitle = document.createElement('div');
     calTitle.className = 'ltt-cal-title';
+    calTitle.setAttribute('role', 'button');
+    calTitle.addEventListener('click', () => {
+      if (!calPicker) return;
+      const open = calPicker.className.indexOf('is-open') >= 0;
+      calPickYear = calDate.getFullYear();
+      calPicker.className = 'ltt-cal-picker' + (open ? '' : ' is-open');
+      paintPicker();
+    });
     head.appendChild(next);
     head.appendChild(calTitle);
     head.appendChild(prev);
 
+    /* month picker: the year steps, the months are chips */
+    calPicker = document.createElement('div');
+    calPicker.className = 'ltt-cal-picker';
+    const pyear = document.createElement('div');
+    pyear.className = 'ltt-cal-pyear';
+    const pyPrev = document.createElement('button');
+    pyPrev.type = 'button'; pyPrev.className = 'ltt-cal-arrow'; pyPrev.textContent = '›';
+    pyPrev.addEventListener('click', () => { calPickYear -= 1; paintPicker(); });
+    calPYear = document.createElement('span');
+    calPYear.className = 'ltt-cal-pylabel';
+    const pyNext = document.createElement('button');
+    pyNext.type = 'button'; pyNext.className = 'ltt-cal-arrow'; pyNext.textContent = '‹';
+    pyNext.addEventListener('click', () => { calPickYear += 1; paintPicker(); });
+    pyear.appendChild(pyPrev);
+    pyear.appendChild(calPYear);
+    pyear.appendChild(pyNext);
+    const pmonths = document.createElement('div');
+    pmonths.className = 'ltt-cal-pmonths';
+    AR_MONTHS.forEach((name, m) => {
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.className = 'ltt-cal-pm';
+      b.setAttribute('data-m', String(m));
+      b.textContent = name;
+      b.addEventListener('click', () => {
+        calDate = new Date(calPickYear, m, 1);
+        calPicker.className = 'ltt-cal-picker';
+        renderCalendar();
+      });
+      pmonths.appendChild(b);
+    });
+    calPicker.appendChild(pyear);
+    calPicker.appendChild(pmonths);
+
+    const tools = document.createElement('div');
+    tools.className = 'ltt-cal-tools';
     const gcal = document.createElement('button');
     gcal.type = 'button';
     gcal.className = 'ltt-cal-gcal';
     gcal.textContent = 'افتح تقويم جوجل';
     gcal.addEventListener('click', () => { window.open('https://calendar.google.com/', '_blank'); });
+    const todayBtn = document.createElement('button');
+    todayBtn.type = 'button';
+    todayBtn.className = 'ltt-cal-today';
+    todayBtn.textContent = 'النهارده';
+    todayBtn.addEventListener('click', () => {
+      calDate = new Date();
+      calPicked = isoOf(new Date());
+      if (calPicker) calPicker.className = 'ltt-cal-picker';
+      renderCalendar();
+    });
+    tools.appendChild(gcal);
+    tools.appendChild(todayBtn);
 
     const dow = document.createElement('div');
     dow.className = 'ltt-cal-dow';
@@ -518,17 +613,40 @@
 
     calGrid = document.createElement('div');
     calGrid.className = 'ltt-cal-grid';
+    let swX = null, swY = null;
+    calGrid.addEventListener('pointerdown', (e) => { swX = e.clientX; swY = e.clientY; });
+    calGrid.addEventListener('pointercancel', () => { swX = null; swY = null; });
+    calGrid.addEventListener('pointerup', (e) => {
+      if (swX === null) return;
+      const dx = e.clientX - swX, dy = e.clientY - swY;
+      swX = null; swY = null;
+      if (Math.abs(dx) < 45 || Math.abs(dx) < Math.abs(dy) * 1.4) return;
+      calDate = new Date(calDate.getFullYear(), calDate.getMonth() + (dx < 0 ? 1 : -1), 1);
+      renderCalendar();
+    });
 
     calList = document.createElement('div');
     calList.className = 'ltt-cal-list';
 
     calEl.appendChild(head);
-    calEl.appendChild(gcal);
+    calEl.appendChild(tools);
+    calEl.appendChild(calPicker);
     calEl.appendChild(dow);
     calEl.appendChild(calGrid);
     calEl.appendChild(calList);
     (document.body || document.documentElement).appendChild(calEl);
     return calEl;
+  }
+
+  function paintPicker() {
+    if (!calPicker || !calPYear) return;
+    calPYear.textContent = String(calPickYear === null ? calDate.getFullYear() : calPickYear);
+    const y = calPickYear === null ? calDate.getFullYear() : calPickYear;
+    Array.prototype.forEach.call(calPicker.querySelectorAll('.ltt-cal-pm'), (b) => {
+      const m = Number(b.getAttribute('data-m'));
+      const on = y === calDate.getFullYear() && m === calDate.getMonth();
+      b.className = 'ltt-cal-pm' + (on ? ' is-on' : '');
+    });
   }
 
   function renderCalendar() {
@@ -538,6 +656,7 @@
     const byDate = {};
     items.forEach((it) => { (byDate[it.date] = byDate[it.date] || []).push(it); });
     calTitle.textContent = AR_MONTHS[calDate.getMonth()] + ' ' + calDate.getFullYear();
+    paintPicker();
 
     const first = new Date(calDate.getFullYear(), calDate.getMonth(), 1);
     const start = new Date(first);
@@ -634,6 +753,17 @@
     { label: 'ساعة', minutes: 60 },
   ];
 
+  function loadTok() {
+    try {
+      const j = JSON.parse(sessionStorage.getItem('lttGtok') || 'null');
+      if (j && j.t && Date.now() < Number(j.e) - 60000) { gToken = j.t; gTokenExp = Number(j.e); }
+    } catch (e) { /* no saved token */ }
+  }
+  function saveTok() {
+    try { sessionStorage.setItem('lttGtok', JSON.stringify({ t: gToken, e: gTokenExp })); } catch (e) { /* ignore */ }
+  }
+  loadTok();
+
   function ensureGis() {
     if (gisPromise) return gisPromise;
     gisPromise = new Promise((res, rej) => {
@@ -659,10 +789,12 @@
         gisClient = google.accounts.oauth2.initTokenClient({
           client_id: GCAL_ID,
           scope: GCAL_SCOPE,
+          ux_mode: 'popup',
           callback: (r) => {
             if (r && r.access_token) {
               gToken = r.access_token;
               gTokenExp = Date.now() + (Number(r.expires_in || 3600) * 1000);
+              saveTok();   /* the next save reuses it: no consent screen again */
               res(gToken);
             } else { rej(new Error('no-token')); }
           },
@@ -702,10 +834,18 @@
     if (!calBox) return;
     const chips = calBox.querySelectorAll('button.tz-chip');
     Array.prototype.forEach.call(chips, (b) => {
-      const on = Number(b.getAttribute('data-min')) === Number(calLead);
+      const m = Number(b.getAttribute('data-min'));
+      const on = calLeads.indexOf(m) >= 0;
       b.className = 'tz-chip' + (on ? ' is-on' : '');
       b.setAttribute('aria-pressed', on ? 'true' : 'false');
     });
+  }
+
+  /* One alert by default (his own «فكّرني قبلها»), and he can tick as many as he likes. */
+  function seedLeads() {
+    if (calLeads.length) return;
+    const d = leadFromPanel();
+    calLeads = [d === null ? 60 : d];
   }
 
   function buildCalBox() {
@@ -722,7 +862,7 @@
     cb.checked = calAdd;
     cb.addEventListener('change', () => {
       calAdd = !!cb.checked;
-      if (calAdd) { ensureGis().catch(() => {}); }
+      if (calAdd) { seedLeads(); ensureGis().catch(() => {}); }
       markCalChip();
       const leadRow = box.querySelector('.ltt-gcal-lead');
       if (leadRow) leadRow.style.display = calAdd ? '' : 'none';
@@ -750,7 +890,8 @@
       b.textContent = c.label;
       b.addEventListener('click', (ev) => {
         ev.preventDefault();
-        calLead = c.minutes;
+        const at = calLeads.indexOf(c.minutes);
+        if (at >= 0) calLeads.splice(at, 1); else calLeads.push(c.minutes);
         markCalChip();
       });
       chips.appendChild(b);
@@ -776,6 +917,7 @@
     if (calBox && body.contains(calBox)) return;
     if (!calBox) calBox = buildCalBox();
     body.appendChild(calBox);
+    seedLeads();
     markCalChip();
   }
 
@@ -804,9 +946,10 @@
       body.start = { date: item.date };
       body.end = { date: isoOf(d) };
     }
-    const lead = Number(item.calLead);
-    if (isFinite(lead) && lead > 0) {
-      body.reminders = { useDefault: false, overrides: [{ method: 'popup', minutes: lead }] };
+    const leads = (Array.isArray(item.calLeads) && item.calLeads.length ? item.calLeads : [item.calLead])
+      .map(Number).filter((m) => isFinite(m) && m > 0).slice(0, 5);
+    if (leads.length) {
+      body.reminders = { useDefault: false, overrides: leads.map((m) => ({ method: 'popup', minutes: m })) };
     }
     return fetch('https://www.googleapis.com/calendar/v3/calendars/primary/events', {
       method: 'POST',
@@ -846,7 +989,8 @@
       }
       if (found) {
         found.cal = true;
-        found.calLead = payload.lead;
+        found.calLead = payload.leads[0];
+        found.calLeads = payload.leads.slice();
         writeStore(d);
         if (calEl && getComputedStyle(calEl).display !== 'none') renderCalendar();
         if (onFound) onFound(found);
@@ -871,7 +1015,9 @@
     const title = titleEl ? (titleEl.value || '').trim() : '';
     const date = dateEl ? (dateEl.value || '') : '';
     if (!title || !date) return;
-    const payload = { title, date, lead: calLead };
+    if (!calLeads.length) seedLeads();
+    const leads = (calLeads.length ? calLeads.slice() : [60]).slice(0, 5);
+    const payload = { title, date, leads };
     calAdd = false;
     /* ask Google now, while the tap is fresh: the consent window only opens then */
     const tokenPromise = gcalTokenNow();
@@ -879,7 +1025,7 @@
     markItem(payload, (item) => {
       tokenPromise
         .then((tok) => postEvent(item, tok))
-        .catch(() => showToast('اتحفظ، بس الإضافة للتقويم ما تمتش'));
+        .catch(() => showToast('اتحفظ، بس موافقة جوجل ماحصلتش — اسمح بالنوافذ المنبثقة وجرّب تاني'));
     });
   }, true);
 
@@ -894,7 +1040,7 @@
     }, 60);
   }, true);
 
-  const BUILD = 'v9';
+  const BUILD = 'v10';
   try {
     const badge = document.createElement('div');
     badge.className = 'ltt-ver';
