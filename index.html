@@ -823,8 +823,9 @@
     });
   }
 
-  /* Wait for the app to write the new item, then mark it and push the event. */
-  function markAndPost(payload, tok) {
+  /* Wait for the app to write the new item, then mark it. The Google event is a
+     separate step: the mark is George's own, so it lands even if Google fails. */
+  function markItem(payload, onFound) {
     const started = Date.now();
     const tick = () => {
       const d = readStore();
@@ -843,7 +844,7 @@
         found.calLead = payload.lead;
         writeStore(d);
         if (calEl && getComputedStyle(calEl).display !== 'none') renderCalendar();
-        postEvent(found, tok);
+        if (onFound) onFound(found);
         return;
       }
       if (Date.now() - started < 4000) { setTimeout(tick, 150); return; }
@@ -866,11 +867,14 @@
     const date = dateEl ? (dateEl.value || '') : '';
     if (!title || !date) return;
     const payload = { title, date, lead: calLead };
-    gcalTokenNow().then((tok) => {
-      calAdd = false;
-      markAndPost(payload, tok);
-    }).catch(() => {
-      showToast('اتحفظ، بس الإضافة للتقويم ما تمتش');
+    calAdd = false;
+    /* ask Google now, while the tap is fresh: the consent window only opens then */
+    const tokenPromise = gcalTokenNow();
+    tokenPromise.catch(() => { /* handled below, the item still gets marked */ });
+    markItem(payload, (item) => {
+      tokenPromise
+        .then((tok) => postEvent(item, tok))
+        .catch(() => showToast('اتحفظ، بس الإضافة للتقويم ما تمتش'));
     });
   }, true);
 
