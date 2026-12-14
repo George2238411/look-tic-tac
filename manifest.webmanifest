@@ -1,4 +1,5 @@
 {
+  "id": "/look-tic-tac/",
   "name": "look tic tac",
   "short_name": "look tic tac",
   "lang": "ar",
@@ -7,6 +8,7 @@
   "scope": "./",
   "display": "standalone",
   "orientation": "portrait",
+  "prefer_related_applications": false,
   "theme_color": "#1E5B45",
   "background_color": "#f4efec",
   "icons": [
