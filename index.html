@@ -297,7 +297,14 @@
     fetch('./version.json?b=' + Date.now(), { cache: 'no-store' })
       .then((r) => (r.ok ? r.json() : null))
       .then((j) => {
-        if (!j || !j.v || j.v === BUILD) return;
+        if (!j || !j.v) return;
+        const norm = (x) => String(x).trim().toLowerCase().replace(/^v/, '');
+        if (norm(j.v) === norm(BUILD)) return;
+        try {
+          /* one attempt per build, so a mismatch can never become a reload loop */
+          if (sessionStorage.getItem('lttBuild') === norm(j.v)) return;
+          sessionStorage.setItem('lttBuild', norm(j.v));
+        } catch (e) { /* ignore */ }
         try {
           if (navigator.serviceWorker) {
             navigator.serviceWorker.getRegistrations()
