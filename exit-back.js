@@ -134,7 +134,7 @@
   };
 
   window.addEventListener('popstate', (event) => {
-    if (ownPops > 0) { ownPops -= 1; event.stopImmediatePropagation(); return; }
+    if (ownPops > 0) { ownPops -= 1; event.stopImmediatePropagation(); ensureSpare(); return; }
 
     if (appHeld > 0) { appHeld -= 1; return; }
 
@@ -196,8 +196,18 @@
     if (!document.hidden) { drained = false; ensureSpare(); }
   });
 
+  /* The app pushes a guard entry of its own while it mounts, before this file runs.
+     Fold it into ours, so the app keeps exactly one spare entry and two presses in a
+     row still leave it. The spare is pushed again once that step has settled. */
+  let folded = false;
+  if (history.state && history.state.tzGuard === true) {
+    ownPops += 1;
+    try { realBack(); folded = true; } catch (e) { ownPops -= 1; }
+  }
+
   syncChrome();
   syncLayers();  /* pushes the spare entry unconditionally: never trust a restored history.state */
+  if (folded) setTimeout(() => { ensureSpare(); syncChrome(); }, 200);
 
   /* Ask the browser to look for a newer offline copy now, so an installed
      window picks up a new version without a hard refresh. */
