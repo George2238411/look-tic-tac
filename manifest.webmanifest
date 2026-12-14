@@ -3,7 +3,7 @@
   "short_name": "look tic tac",
   "lang": "ar",
   "dir": "rtl",
-  "start_url": "./",
+  "start_url": "./?v=6",
   "scope": "./",
   "display": "standalone",
   "orientation": "portrait",
