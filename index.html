@@ -551,9 +551,25 @@
       const raw = localStorage.getItem(STORE_KEY);
       if (!raw) return [];
       const d = JSON.parse(raw);
+      const meta = readMeta();
       const all = [].concat(Array.isArray(d.reminders) ? d.reminders : [], Array.isArray(d.week) ? d.week : []);
-      /* only the items he marked himself with «أضف في تقويم جوجل» */
-      return all.filter((x) => x && x.cal === true && typeof x.date === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(x.date));
+      const out = [];
+      all.forEach((it) => {
+        if (!it) return;
+        const m = meta[it.id] || {};
+        const date = m.date || it.date;
+        const cal = m.cal === undefined ? it.cal === true : m.cal === true;
+        /* only the items he marked himself with «أضف في تقويم جوجل» */
+        if (!cal || typeof date !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(date)) return;
+        out.push(Object.assign({}, it, {
+          date: date,
+          cal: true,
+          time: it.time || m.time || '',
+          calLeads: m.leads || it.calLeads,
+          calLead: (m.leads && m.leads[0]) || it.calLead,
+        }));
+      });
+      return out;
     } catch (e) { return []; }
   }
 
@@ -765,7 +781,8 @@
       const tm = document.createElement('span');
       tm.className = 'ltt-cal-rowtime';
       tm.textContent = it.time ? it.time : '';
-      if (it.cal && !it.calEventId && it.calError) {
+      const gm = metaOf(it.id);
+      if (it.cal && !gm.eventId && gm.error) {
         const bad = document.createElement('span');
         bad.className = 'ltt-cal-rowerr';
         bad.textContent = 'ما اتضافش';
@@ -1066,8 +1083,11 @@
       const t = titleEl ? (titleEl.value || '').trim() : '';
       if (t) {
         const d = readStore();
-        const it = (d.reminders || []).find((x) => (x.title || '').trim() === t && x.date);
-        if (it) inp.value = it.date;
+        const it = (d.reminders || []).find((x) => (x.title || '').trim() === t);
+        if (it) {
+          const m = metaOf(it.id);
+          if (m.date) inp.value = m.date;
+        }
       }
     } catch (e) { /* no prefill */ }
     inp.addEventListener('change', () => { ensureCalBox(); });
@@ -1091,22 +1111,43 @@
         if (!found) found = it;
       }
       if (found) {
-        found.date = payload.date;
-        if (payload.time && !found.time) found.time = payload.time;
-        if (payload.cal) {
-          found.cal = true;
-          found.calLead = payload.leads[0];
-          found.calLeads = payload.leads.slice();
-        }
-        writeStore(d);
+        const patch = { date: payload.date, time: payload.time || '' };
+        if (payload.cal) { patch.cal = true; patch.leads = payload.leads.slice(); }
+        setMeta(found.id, patch);
+        const merged = Object.assign({}, found, {
+          date: payload.date,
+          time: payload.time || found.time || '',
+          cal: payload.cal === true,
+          calLeads: payload.leads.slice(),
+          calLead: payload.leads[0],
+        });
         if (calEl && getComputedStyle(calEl).display !== 'none') renderCalendar();
-        if (onFound) onFound(found);
+        if (onFound) onFound(merged);
         return;
       }
       if (Date.now() - started < 4000) { setTimeout(tick, 150); return; }
       showToast('اتحفظ، بس اليوم مااتسجلش');
     };
     setTimeout(tick, 120);
+  }
+
+  /* The app rewrites its own item objects, so a day or a calendar mark written into
+     them is wiped by the next edit. They live here, keyed by item id. (ltt-meta) */
+  const META_KEY = 'looktictac.meta';
+  function readMeta() {
+    try { return JSON.parse(localStorage.getItem(META_KEY) || '{}') || {}; } catch (e) { return {}; }
+  }
+  function writeMeta(m) {
+    try { localStorage.setItem(META_KEY, JSON.stringify(m)); } catch (e) { /* full or blocked */ }
+  }
+  function setMeta(id, patch) {
+    if (!id) return;
+    const m = readMeta();
+    m[id] = Object.assign({}, m[id] || {}, patch);
+    writeMeta(m);
+  }
+  function metaOf(id) {
+    return readMeta()[id] || {};
   }
 
   function readStore() {
@@ -1171,22 +1212,14 @@
       }
       return j;
     })).then((j) => {
-      const d = readStore();
-      (d.week || []).forEach((it) => {
-        if (it && it.id === item.id) { it.calEventId = j.id; delete it.calError; }
-      });
-      writeStore(d);
+      setMeta(item.id, { eventId: j.id, error: '' });
       if (calEl && getComputedStyle(calEl).display !== 'none') renderCalendar();
       gcalWhoami(tok).then((mail) => {
         showToast('اتضاف في تقويم جوجل' + (mail ? ' (' + mail + ')' : ''));
       });
       return j;
     }).catch((err) => {
-      const d = readStore();
-      (d.week || []).forEach((it) => {
-        if (it && it.id === item.id) { it.calError = String(err.message || err).slice(0, 120); }
-      });
-      writeStore(d);
+      setMeta(item.id, { error: String(err.message || err).slice(0, 120) });
       if (calEl && getComputedStyle(calEl).display !== 'none') renderCalendar();
       console.error('google calendar:', err && err.message);
       showToast('اتحفظ، بس جوجل رفض: ' + String(err.message || err).slice(0, 90));
@@ -1210,12 +1243,10 @@
         break;
       }
       if (found) {
-        found.cal = true;
-        found.calLead = payload.leads[0];
-        found.calLeads = payload.leads.slice();
-        writeStore(d);
+        setMeta(found.id, { cal: true, leads: payload.leads.slice() });
+        const merged = Object.assign({}, found, { cal: true, calLeads: payload.leads.slice(), calLead: payload.leads[0] });
         if (calEl && getComputedStyle(calEl).display !== 'none') renderCalendar();
-        if (onFound) onFound(found);
+        if (onFound) onFound(merged);
         return;
       }
       if (Date.now() - started < 4000) { setTimeout(tick, 150); return; }
