@@ -263,7 +263,7 @@
   const style = document.createElement('style');
   style.textContent =
     '.tz-modal,.tz-exit-hint{display:none!important}' +
-    'html.ltt-home .tz-app-back{display:none!important}' +
+    'html.ltt-home-mode .tz-app-back{display:none!important}' +
     '.ltt-back-toast{position:fixed;inset-inline:0;bottom:74px;margin:0 auto;width:max-content;' +
     'max-width:88vw;background:rgba(30,91,69,.94);color:#f4efec;font-size:14px;line-height:1.6;' +
     'padding:8px 16px;border-radius:999px;box-shadow:0 6px 18px rgba(0,0,0,.18);text-align:center;' +
@@ -316,7 +316,7 @@
 
   function syncChrome() {
     const home = HOME() && !document.querySelector('.tz-panel-wrap');
-    document.documentElement.classList.toggle('ltt-home', home);
+    document.documentElement.classList.toggle('ltt-home-mode', home);  /* never 'ltt-home': that is the overlay's own class */
   }
 
   const root = document.getElementById('root');
