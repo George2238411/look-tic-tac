@@ -407,7 +407,7 @@
 
   const root = document.getElementById('root');
   if (root && window.MutationObserver) {
-    new MutationObserver(() => { syncChrome(); syncLayers(); syncWeekBtn(); ensureCalBox(); arrangeWeek(); })
+    new MutationObserver(() => { syncChrome(); syncLayers(); syncWeekBtn(); ensureCalBox(); })
       .observe(root, { childList: true, subtree: true });
   }
 
@@ -786,58 +786,6 @@
   /* Build tag, shown small in the corner, plus a self-update: if the deployed
      version.json is newer than this copy, drop the offline copy and reload once so
      a phone stuck on an old copy heals itself. */
-  /* ---- Week screen: today first, finished past days out of the way ----
-     His words: «الأيام اللي تخلص تطلع فوق ومتبانش، والنهارده يبان في الأول».
-     A past day with something still open stays: nothing unfinished gets hidden. */
-  let weekNoteEl = null;
-  function arrangeWeek() {
-    const screen = document.querySelector('.tz-screen.tz-week-swipe');
-    if (!screen) { weekNoteEl = null; return; }
-    const cards = Array.prototype.slice.call(screen.querySelectorAll(':scope > .tz-weekcard'));
-    if (cards.length < 5) return;
-    const m = WEEK_RE.exec(location.hash || '');
-    if (!m) return;
-    const start = weekStartOf(new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3])));
-    const now = new Date();
-    const today = new Date(now.getFullYear(), now.getMonth(), now.getDate());
-    const end = new Date(start.getTime());
-    end.setDate(end.getDate() + 6);
-    const allPast = end.getTime() < today.getTime();
-
-    let todayCard = null;
-    cards.forEach((card, i) => {
-      const d = new Date(start.getTime());
-      d.setDate(d.getDate() + i);
-      const isToday = d.getTime() === today.getTime();
-      if (isToday) todayCard = card;
-      let hide = false;
-      if (!allPast && d.getTime() < today.getTime()) {
-        const open = Array.prototype.some.call(card.querySelectorAll('button'),
-          (b) => /^تم:/.test((b.textContent || '').trim()));
-        hide = !open;   /* finished past day: gone. Still open: stays. */
-      }
-      const want = hide ? 'none' : '';
-      if (card.style.display !== want) card.style.display = want;
-    });
-
-    if (todayCard && screen.firstElementChild !== todayCard) {
-      try { screen.insertBefore(todayCard, screen.firstElementChild); } catch (e) { /* keep order */ }
-    }
-
-    /* a whole week in the past keeps its days, with a small marker */
-    if (allPast) {
-      if (!weekNoteEl || !screen.contains(weekNoteEl)) {
-        weekNoteEl = document.createElement('div');
-        weekNoteEl.className = 'ltt-weekpast';
-        weekNoteEl.textContent = 'أسبوع فات';
-        try { screen.insertBefore(weekNoteEl, screen.firstElementChild); } catch (e) { /* ignore */ }
-      }
-    } else if (weekNoteEl && weekNoteEl.parentElement) {
-      weekNoteEl.parentElement.removeChild(weekNoteEl);
-      weekNoteEl = null;
-    }
-  }
-
   /* ---- Google Calendar: only the items George marks himself ----
      The token lives in memory only (client-side token model, no secret, no refresh
      token). Nothing is ever added automatically: an event is created only when he
