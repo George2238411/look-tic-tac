@@ -250,9 +250,10 @@
       .observe(root, { childList: true, subtree: true });
   }
 
-  ['pointerdown', 'keydown', 'click'].forEach((type) => {
-    window.addEventListener(type, onInteract, { capture: true, passive: true });
-  });
+  /* No touch or pointer listeners: the swipe between the two screens must stay
+     untouched. A click fires after the gesture is over, so re-arming here is safe. */
+  window.addEventListener('click', onInteract, { capture: true, passive: true });
+  window.addEventListener('keydown', onInteract, { capture: true, passive: true });
   window.addEventListener('hashchange', () => { syncChrome(); syncLayers(); });
   window.addEventListener('pageshow', () => { drained = false; syncChrome(); syncLayers(); });
   window.addEventListener('focus', () => { drained = false; ensureSpare(); });
