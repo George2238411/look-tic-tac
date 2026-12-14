@@ -407,7 +407,10 @@
 
   const root = document.getElementById('root');
   if (root && window.MutationObserver) {
-    new MutationObserver(() => { syncChrome(); syncLayers(); syncWeekBtn(); ensureCalBox(); arrangeWeek(); })
+    new MutationObserver(() => {
+      syncChrome(); syncLayers(); syncWeekBtn(); arrangeWeek();
+      ensureRemDate(); ensureCalBox();
+    })
       .observe(root, { childList: true, subtree: true });
   }
 
@@ -1018,8 +1021,11 @@
   /* The panel is React's: keep our block in place across its redraws. */
   function ensureCalBox() {
     const body = document.querySelector('.tz-panel-wrap .tz-panel-body');
-    if (!body || !document.querySelector('#tz-date-input')) {
-      /* the panel is gone: the next one starts clean */
+    const remDate = document.querySelector('#ltt-rem-date');
+    const hasDate = !!document.querySelector('#tz-date-input') || !!(remDate && remDate.value);
+    if (!body || !hasDate) {
+      /* no date here (or the panel is gone): no calendar block, next one starts clean */
+      if (calBox && calBox.parentElement) calBox.parentElement.removeChild(calBox);
       calBox = null;
       calAdd = false;
       calLeads = [];
@@ -1031,6 +1037,76 @@
     body.appendChild(calBox);
     seedLeads();
     markCalChip();
+  }
+
+  /* Reminders had a time but no day. This adds an optional day, compact, in the
+     same row as the time. Without a day the reminder behaves exactly as before. */
+  function ensureRemDate() {
+    const panel = document.querySelector('.tz-panel-wrap');
+    if (!panel) return;
+    if (panel.querySelector('#tz-date-input')) return;      /* the week panel brings its own */
+    const time = panel.querySelector('#tz-time-input');
+    if (!time) return;
+    if (panel.querySelector('#ltt-rem-date')) return;
+    const timeField = time.closest('.tz-field');
+    const host = timeField && timeField.parentElement;
+    if (!host) return;
+    const f = document.createElement('div');
+    f.className = 'tz-field';
+    const lab = document.createElement('label');
+    lab.className = 'tz-field-label';
+    lab.setAttribute('for', 'ltt-rem-date');
+    lab.textContent = 'اليوم (اختياري)';
+    const inp = document.createElement('input');
+    inp.type = 'date';
+    inp.id = 'ltt-rem-date';
+    inp.className = 'tz-input';
+    try {
+      const titleEl = panel.querySelector('#tz-title-input');
+      const t = titleEl ? (titleEl.value || '').trim() : '';
+      if (t) {
+        const d = readStore();
+        const it = (d.reminders || []).find((x) => (x.title || '').trim() === t && x.date);
+        if (it) inp.value = it.date;
+      }
+    } catch (e) { /* no prefill */ }
+    inp.addEventListener('change', () => { ensureCalBox(); });
+    f.appendChild(lab);
+    f.appendChild(inp);
+    host.appendChild(f);
+  }
+
+  /* Writes the day (and the calendar mark) onto the reminder the app just saved. */
+  function markReminder(payload, onFound) {
+    const started = Date.now();
+    const tick = () => {
+      const d = readStore();
+      const list = Array.isArray(d.reminders) ? d.reminders : [];
+      let found = null;
+      for (let i = list.length - 1; i >= 0; i -= 1) {
+        const it = list[i];
+        if (!it) continue;
+        if ((it.title || '').trim() !== payload.title) continue;
+        if (payload.rid && it.id === payload.rid) { found = it; break; }
+        if (!found) found = it;
+      }
+      if (found) {
+        found.date = payload.date;
+        if (payload.time && !found.time) found.time = payload.time;
+        if (payload.cal) {
+          found.cal = true;
+          found.calLead = payload.leads[0];
+          found.calLeads = payload.leads.slice();
+        }
+        writeStore(d);
+        if (calEl && getComputedStyle(calEl).display !== 'none') renderCalendar();
+        if (onFound) onFound(found);
+        return;
+      }
+      if (Date.now() - started < 4000) { setTimeout(tick, 150); return; }
+      showToast('اتحفظ، بس اليوم مااتسجلش');
+    };
+    setTimeout(tick, 120);
   }
 
   function readStore() {
@@ -1157,10 +1233,36 @@
     const panel = btn.closest('.tz-panel-wrap');
     const titleEl = panel.querySelector('#tz-title-input');
     const dateEl = panel.querySelector('#tz-date-input');
+    const remDateEl = panel.querySelector('#ltt-rem-date');
     const noteEl = panel.querySelector('#tz-note-input');
     const title = titleEl ? (titleEl.value || '').trim() : '';
-    const date = dateEl ? (dateEl.value || '') : '';
+    const isWeek = !!dateEl;
+    const date = isWeek ? (dateEl.value || '') : (remDateEl ? (remDateEl.value || '') : '');
     if (!title || !date) return;
+
+    if (!isWeek) {
+      /* a reminder: the day is his to set, and it never touches Google by itself */
+      const timeEl = panel.querySelector('#tz-time-input');
+      const before = readStore();
+      const prev = (before.reminders || []).find((x) => (x.title || '').trim() === title);
+      const leadsR = calLeads.filter((m) => Number(m) > 0).slice(0, 5);
+      const payloadR = {
+        title, date, leads: leadsR, cal: !!calAdd, time: timeEl ? (timeEl.value || '') : '',
+        rid: prev ? prev.id : null,
+      };
+      const wantCal = !!calAdd;
+      calAdd = false;
+      if (!wantCal) { markReminder(payloadR, null); return; }
+      if (inAppBrowser()) { markReminder(payloadR, () => showGoogleHelp('webview')); return; }
+      if (firefoxMobile()) { markReminder(payloadR, () => showGoogleHelp('firefox')); return; }
+      const tokenR = gcalTokenNow();
+      tokenR.catch(() => { /* handled below */ });
+      markReminder(payloadR, (item) => {
+        tokenR.then((tok) => postEvent(item, tok)).catch(() => showGoogleHelp('timeout'));
+      });
+      return;
+    }
+    if (!calAdd) return;
     if (!calLeads.length) seedLeads();
     const picked = calLeads.filter((m) => Number(m) > 0);
     const leads = (picked.length ? picked : [60]).slice(0, 5);
@@ -1318,7 +1420,7 @@
     } catch (e) { /* ignore */ }
   }
 
-  const BUILD = 'v12';
+  const BUILD = 'v13';
   try {
     const badge = document.createElement('div');
     badge.className = 'ltt-ver';
