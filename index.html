@@ -91,6 +91,7 @@
   let calAdd = false;      /* George ticked «أضف في تقويم جوجل كمان» */
   let calBox = null;       /* our block inside the add panel */
   let calLeads = [];       /* popup minutes before the event (multi) */
+  let calLeadsTouched = false;
   let gToken = '';
   let gTokenExp = 0;
   let gisPromise = null;
@@ -156,7 +157,10 @@
     /* Walk back to the app's first entry now, so the next press is the one that
        leaves the app. Count from history itself: taps between screens add entries
        the depth counter never sees, and a short walk is what made him press 4-5 times. */
-    const n = Math.max(0, history.length - H0);
+    /* In the installed app (or a tab opened straight on the app) the first entry is
+       the app itself, so walk all the way to it: the next press then really leaves.
+       Opened from another page, stop at the app's own first entry. */
+    const n = H0 <= 1 ? Math.max(0, history.length - 1) : Math.max(0, history.length - H0);
     depth = 0;
     if (n > 0) {
       resetting = n;
@@ -871,9 +875,9 @@
 
   /* One alert by default (his own «فكّرني قبلها»), and he can tick as many as he likes. */
   function seedLeads() {
-    if (calLeads.length) return;
+    if (calLeadsTouched || calLeads.length) return;
     const d = leadFromPanel();
-    calLeads = [d === null ? 60 : d];
+    calLeads = (d !== null && d > 0) ? [d] : [];
   }
 
   function buildCalBox() {
@@ -918,6 +922,7 @@
       b.textContent = c.label;
       b.addEventListener('click', (ev) => {
         ev.preventDefault();
+        if (!calLeadsTouched) { calLeads = []; calLeadsTouched = true; }
         const at = calLeads.indexOf(c.minutes);
         if (at >= 0) calLeads.splice(at, 1); else calLeads.push(c.minutes);
         markCalChip();
@@ -939,7 +944,11 @@
   function ensureCalBox() {
     const body = document.querySelector('.tz-panel-wrap .tz-panel-body');
     if (!body || !document.querySelector('#tz-date-input')) {
+      /* the panel is gone: the next one starts clean */
       calBox = null;
+      calAdd = false;
+      calLeads = [];
+      calLeadsTouched = false;
       return;
     }
     if (calBox && body.contains(calBox)) return;
@@ -1078,7 +1087,8 @@
     const date = dateEl ? (dateEl.value || '') : '';
     if (!title || !date) return;
     if (!calLeads.length) seedLeads();
-    const leads = (calLeads.length ? calLeads.slice() : [60]).slice(0, 5);
+    const picked = calLeads.filter((m) => Number(m) > 0);
+    const leads = (picked.length ? picked : [60]).slice(0, 5);
     const payload = { title, date, leads };
     calAdd = false;
     /* ask Google now, while the tap is fresh: the consent window only opens then */
