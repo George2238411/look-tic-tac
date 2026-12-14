@@ -80,17 +80,21 @@
   function syncLayers() {
     const open = layers();
     if (open > 0) { drained = false; armed = false; clearTimeout(armTimer); }
+    ensureSpare();  /* the spare always sits under the panel entries */
     while (layerHeld < open) pushLayer();
     while (layerHeld > open) dropLayerEntry();
-    ensureSpare();
   }
 
+  /* The first press at home: swallow it and keep the app on its first history entry.
+     The next Back press is then a plain system Back with nothing behind it, which is
+     exactly what closes an installed app. A tap puts the spare entry back. */
   function armExit() {
     armed = true;
-    ensureSpare();  /* the first press never leaves: the spare goes back at once */
+    drained = true;
+    spare = 0;
     showToast('اضغط رجوع مرة تانية للخروج');
     clearTimeout(armTimer);
-    armTimer = setTimeout(() => { armed = false; hideToast(); ensureSpare(); }, ARM_MS);
+    armTimer = setTimeout(() => { armed = false; hideToast(); }, ARM_MS);
   }
 
   /* A short hint, only while the app waits for the second press. */
