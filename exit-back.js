@@ -1,72 +1,62 @@
-/* look tic tac: Back closes the top layer, then Back twice at home to leave the app.
-   Every open panel (add / edit / backup) gets its own history entry, so the phone's
-   Back button closes that panel and leaves the screen under it exactly as it was. */
+/* look tic tac - Back button, version 3 (2026-12-14)
+
+   Back closes the top layer (add / edit / details / backup) and leaves the screen
+   under it exactly as it was. At home the first press is always swallowed, and two
+   presses in a row leave the app.
+
+   Version 3 never reads history.state to decide whether a spare entry is needed:
+   a restored history entry can carry an old guard state, and trusting it left the
+   app with nothing behind it, so the very first Back press closed the app. A spare
+   entry is now pushed on load and after every swallowed press, the app's own
+   programmatic history.back() can no longer eat that spare, and every tap or
+   visible page re-arms it. */
 (() => {
   'use strict';
+
+  const GUARD = { lttBackGuard: 1 };
+  const LAYER = { lttLayer: 1 };
+  const ARM_MS = 2200;   /* window in which a second press leaves the app */
+  const EXIT_MS = 500;   /* time given to the app to close itself */
 
   const HOME_OF = (hash) => !hash || hash === '#' || hash === '#/';
   const HOME = () => HOME_OF(location.hash);
 
-  const GUARD = { lttBackGuard: 1 };
-  const LAYER = { lttLayer: 1 };
   const realPush = history.pushState.bind(history);
   const realReplace = history.replaceState.bind(history);
+  const realBack = history.back.bind(history);
 
-  /* A layer is any panel the app shows on top of a screen. */
   const layers = () => document.querySelectorAll('.tz-panel-wrap').length;
 
-  let pushed = 0;      /* history entries we hold for open layers */
-  let ownPops = 0;     /* popstates we caused ourselves */
-  let lastHash = location.hash; /* the screen the user came from */
-  let armed = false;
-  let armTimer = null;
+  let spare = 0;      /* guard entries we hold above the app's own entry */
+  let layerHeld = 0;  /* entries we hold for open panels */
+  let appHeld = 0;    /* entries the app pushed itself (week/day screens) */
+  let ownPops = 0;    /* pops we asked for ourselves */
+  let armed = false;  /* a first press just happened: the next one leaves */
+  let drained = false;/* the app is sitting on its first entry on purpose */
   let exiting = false;
-  let recoverTimer = null;
+  let armTimer = null;
+  let exitTimer = null;
 
-  function stateNow() {
-    try { return history.state; } catch (e) { return null; }
+  function pushGuard() {
+    try { realPush(GUARD, ''); spare += 1; } catch (e) { /* history not writable */ }
   }
 
-  /* Keep one guard entry as the floor, so one Back at home never leaves the app. */
-  function ensureGuard() {
-    const state = stateNow();
-    if (state && (state.lttBackGuard === 1 || state.lttLayer === 1)) return;
-    try {
-      if (state && state.tzGuard === true) { realReplace(GUARD, ''); return; }
-      realPush(GUARD, '');
-    } catch (e) { /* history not writable: the browser's own Back still works */ }
+  /* One spare entry above the app, so a single press can never empty the stack. */
+  function ensureSpare() {
+    if (exiting || armed || drained) return;
+    if (spare < 1) pushGuard();
   }
-
-  /* The app arms its own guard entry at home. Keep exactly one guard entry, ours. */
-  history.pushState = function (state, title, url) {
-    if (state && state.tzGuard) { ensureGuard(); return; }
-    const out = realPush(state, title, url);
-    lastHash = location.hash;
-    return out;
-  };
-
-  history.replaceState = function (state, title, url) {
-    const out = realReplace(state, title, url);
-    lastHash = location.hash;
-    return out;
-  };
 
   function pushLayer() {
-    try {
-      realPush(LAYER, '');
-      pushed += 1;
-    } catch (e) { /* no history: the panel just stays open */ }
+    try { realPush(LAYER, ''); layerHeld += 1; } catch (e) { /* the panel just stays open */ }
   }
 
-  /* Drop one of our layer entries without treating it as a Back press. */
-  function popLayer() {
-    if (pushed <= 0) return;
-    pushed -= 1;
-    const state = stateNow();
-    if (state && state.lttLayer === 1) {
-      ownPops += 1;
-      try { history.back(); } catch (e) { ownPops -= 1; }
-    }
+  /* Drop one of our panel entries without treating it as a Back press. */
+  function dropLayerEntry() {
+    if (layerHeld <= 0) return;
+    layerHeld -= 1;
+    ownPops += 1;
+    try { realBack(); } catch (e) { ownPops -= 1; }
   }
 
   /* Close the panel the app has on top, the same way its own Back button does. */
@@ -86,77 +76,96 @@
     if (btn) { try { btn.click(); } catch (e) { /* nothing else to close */ } }
   }
 
-  function syncHome() {
-    if (!HOME() || layers() > 0) return;
-    ensureGuard();
-  }
-
-  /* Keep one history entry per open panel, and none when every panel is closed. */
+  /* One entry per open panel, one spare above everything, nothing extra. */
   function syncLayers() {
     const open = layers();
-    while (pushed < open) pushLayer();
-    while (pushed > open) popLayer();
-    syncHome();
+    if (open > 0) { drained = false; armed = false; clearTimeout(armTimer); }
+    while (layerHeld < open) pushLayer();
+    while (layerHeld > open) dropLayerEntry();
+    ensureSpare();
   }
 
   function armExit() {
     armed = true;
     clearTimeout(armTimer);
-    armTimer = setTimeout(() => { armed = false; }, 2000);
+    armTimer = setTimeout(() => { armed = false; ensureSpare(); }, ARM_MS);
   }
 
+  /* The second press in a row: let the app go. On Android the press after this
+     one lands on the first history entry, which is what closes the app. */
   function leaveApp() {
     armed = false;
     clearTimeout(armTimer);
     exiting = true;
-    try { window.close(); } catch (e) {}
-    setTimeout(() => { try { history.back(); } catch (e) {} }, 150);
-    clearTimeout(recoverTimer);
-    recoverTimer = setTimeout(() => {
+    try { window.close(); } catch (e) { /* installed app: not allowed */ }
+    setTimeout(() => { try { realBack(); } catch (e) { /* nothing behind us */ } }, 60);
+    clearTimeout(exitTimer);
+    exitTimer = setTimeout(() => {
       exiting = false;
-      if (HOME()) ensureGuard();
-    }, 900);
+      drained = true;  /* stay on the first entry so the next press closes the app */
+    }, EXIT_MS);
   }
 
+  /* A tap means the user is not double-pressing Back: go back to a safe state. */
+  function onInteract() {
+    armed = false;
+    clearTimeout(armTimer);
+    drained = false;
+    ensureSpare();
+  }
+
+  /* Keep the app's own history calls from eating our spare entry. */
+  history.pushState = function (state, title, url) {
+    if (state && state.tzGuard) { ensureSpare(); return; }
+    const out = realPush(state, title, url);
+    appHeld += 1;
+    return out;
+  };
+
+  history.replaceState = function (state, title, url) {
+    return realReplace(state, title, url);
+  };
+
+  history.back = function () {
+    /* the app's own "leave" path: never let it consume the spare by itself */
+    if (spare > 0 && !exiting) return;
+    ownPops += 1;
+    realBack();
+  };
+
   window.addEventListener('popstate', (event) => {
-    const from = lastHash;
-    lastHash = location.hash;
+    if (ownPops > 0) { ownPops -= 1; event.stopImmediatePropagation(); return; }
 
-    if (ownPops > 0) {
-      ownPops -= 1;
-      event.stopImmediatePropagation();
-      return;
-    }
+    if (appHeld > 0) { appHeld -= 1; return; }
 
-    const open = layers();
-    if (open > 0) {
-      /* Back closes the top panel and leaves the screen under it as it was. */
+    if (layerHeld > 0) {
+      /* The press landed on one of our panel entries: close the panel. */
       event.stopImmediatePropagation();
+      layerHeld -= 1;
       armed = false;
       clearTimeout(armTimer);
-      pushed = Math.max(0, open - 1);
       closeTopLayer();
-      syncHome();
+      syncLayers();
       return;
     }
 
-    if (!HOME()) { pushed = 0; return; }
+    if (spare > 0) spare -= 1;
 
-    if (exiting) { event.stopImmediatePropagation(); return; }
-    event.stopImmediatePropagation();
-
-    /* A press that just came back from another screen (the week view) closed that
-       screen. Only a press taken while already home counts toward leaving. */
-    if (!HOME_OF(from)) {
+    if (!HOME()) {
+      /* A route screen: the app's own history decides where Back goes. */
       armed = false;
       clearTimeout(armTimer);
-      ensureGuard();
+      drained = false;
       return;
     }
 
-    if (armed) { leaveApp(); return; }
+    event.stopImmediatePropagation();
+    const wasArmed = armed;
+    armed = false;
+    clearTimeout(armTimer);
+    if (exiting) return;
+    if (wasArmed) { leaveApp(); return; }
     armExit();
-    ensureGuard();
   }, true);
 
   /* The exit dialog and its hint line must never be visible. */
@@ -169,7 +178,6 @@
   function syncChrome() {
     const home = HOME() && !document.querySelector('.tz-panel-wrap');
     document.documentElement.classList.toggle('ltt-home', home);
-    lastHash = location.hash;
   }
 
   const root = document.getElementById('root');
@@ -177,11 +185,19 @@
     new MutationObserver(() => { syncChrome(); syncLayers(); })
       .observe(root, { childList: true, subtree: true });
   }
-  window.addEventListener('hashchange', () => { lastHash = location.hash; syncChrome(); syncLayers(); });
-  window.addEventListener('popstate', () => { syncChrome(); syncLayers(); }, true);
-  window.addEventListener('pageshow', syncLayers);
+
+  ['pointerdown', 'keydown', 'click'].forEach((type) => {
+    window.addEventListener(type, onInteract, { capture: true, passive: true });
+  });
+  window.addEventListener('hashchange', () => { syncChrome(); syncLayers(); });
+  window.addEventListener('pageshow', () => { drained = false; syncChrome(); syncLayers(); });
+  window.addEventListener('focus', () => { drained = false; ensureSpare(); });
+  document.addEventListener('visibilitychange', () => {
+    if (!document.hidden) { drained = false; ensureSpare(); }
+  });
+
   syncChrome();
-  syncLayers();
+  syncLayers();  /* pushes the spare entry unconditionally: never trust a restored history.state */
 
   /* Ask the browser to look for a newer offline copy now, so an installed
      window picks up a new version without a hard refresh. */
