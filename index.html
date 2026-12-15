@@ -36,6 +36,33 @@
 (() => {
   'use strict';
 
+  /* One-time seed (v14): two talks every other day until the end of the year.
+     Runs here, before the deferred app.js reads its store, and never again once
+     the flag is set. It only adds what is missing: nothing is deleted or edited. */
+  (function seedNewYear() {
+    try {
+      const SEED_KEY = 'looktictac.seedNewYear';
+      if (localStorage.getItem(SEED_KEY)) return;
+      const raw = localStorage.getItem('looktictac.v3');
+      const d = raw ? (JSON.parse(raw) || {}) : {};
+      if (!Array.isArray(d.week)) d.week = [];
+      const days = ['2026-12-15', '2026-12-17', '2026-12-19', '2026-12-21',
+        '2026-12-23', '2026-12-25', '2026-12-27', '2026-12-29', '2026-12-31'];
+      const titles = ['السنة الجديدة', 'عقيدة التجسد'];
+      days.forEach((date) => {
+        titles.forEach((title, i) => {
+          const id = 'seed-ny-' + date + '-' + i;
+          const exists = d.week.some((x) => x && (x.id === id
+            || ((String(x.title || '').trim() === title) && x.date === date)));
+          if (exists) return;
+          d.week.push({ id, date, title, done: false, unconfirmed: false, note: '' });
+        });
+      });
+      localStorage.setItem('looktictac.v3', JSON.stringify(d));
+      localStorage.setItem(SEED_KEY, '1');
+    } catch (e) { /* storage blocked: nothing to seed into */ }
+  })();
+
   const GUARD = { lttBackGuard: 1 };
   const H0 = history.length;   /* entries in this tab before the app added any */
   const LAYER = { lttLayer: 1 };
@@ -1451,7 +1478,7 @@
     } catch (e) { /* ignore */ }
   }
 
-  const BUILD = 'v13';
+  const BUILD = 'v14';
   try {
     const badge = document.createElement('div');
     badge.className = 'ltt-ver';
