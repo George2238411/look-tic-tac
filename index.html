@@ -63,6 +63,52 @@
     } catch (e) { /* storage blocked: nothing to seed into */ }
   })();
 
+  /* One-time seed (v15): «دعم الرحلة» every Thursday, in the reminders list and in
+     the week table. No time, no alert, not marked for Google Calendar. The app has
+     no date field on a reminder, so the day goes in its note line (the same way his
+     own reminders carry «الجمعة ١ يناير») and in looktictac.meta for the day field.
+     Same rule as above: add only what is missing, never touch an existing item. */
+  (function seedTripSupport() {
+    try {
+      const SEED_KEY = 'looktictac.seedTripSupport';
+      if (localStorage.getItem(SEED_KEY)) return;
+      const raw = localStorage.getItem('looktictac.v3');
+      const d = raw ? (JSON.parse(raw) || {}) : {};
+      if (!Array.isArray(d.week)) d.week = [];
+      if (!Array.isArray(d.reminders)) d.reminders = [];
+      const metaRaw = localStorage.getItem('looktictac.meta');
+      const meta = metaRaw ? (JSON.parse(metaRaw) || {}) : {};
+      const title = 'دعم الرحلة';
+      const days = [
+        ['2026-12-17', 'الخميس ١٧ ديسمبر'],
+        ['2026-12-24', 'الخميس ٢٤ ديسمبر'],
+        ['2026-12-31', 'الخميس ٣١ ديسمبر'],
+        ['2027-01-07', 'الخميس ٧ يناير'],
+        ['2027-01-14', 'الخميس ١٤ يناير'],
+        ['2027-01-21', 'الخميس ٢١ يناير'],
+      ];
+      days.forEach((pair) => {
+        const date = pair[0];
+        const label = pair[1];
+        const hasWeek = d.week.some((x) => x && x.date === date
+          && String(x.title || '').trim() === title);
+        if (!hasWeek) {
+          d.week.push({ id: 'seed-trip-' + date + '-w', date, title, done: false, unconfirmed: false, note: '' });
+        }
+        const hasRem = d.reminders.some((x) => x && String(x.title || '').trim() === title
+          && String(x.note || '').trim() === label);
+        if (!hasRem) {
+          const rid = 'seed-trip-' + date + '-r';
+          d.reminders.push({ id: rid, title, done: false, section: 'normal', note: label });
+          meta[rid] = Object.assign({}, meta[rid] || {}, { date });
+        }
+      });
+      localStorage.setItem('looktictac.v3', JSON.stringify(d));
+      localStorage.setItem('looktictac.meta', JSON.stringify(meta));
+      localStorage.setItem(SEED_KEY, '1');
+    } catch (e) { /* storage blocked: nothing to seed into */ }
+  })();
+
   const GUARD = { lttBackGuard: 1 };
   const H0 = history.length;   /* entries in this tab before the app added any */
   const LAYER = { lttLayer: 1 };
@@ -1478,7 +1524,7 @@
     } catch (e) { /* ignore */ }
   }
 
-  const BUILD = 'v14';
+  const BUILD = 'v15';
   try {
     const badge = document.createElement('div');
     badge.className = 'ltt-ver';
