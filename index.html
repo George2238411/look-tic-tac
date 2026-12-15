@@ -109,6 +109,34 @@
     } catch (e) { /* storage blocked: nothing to seed into */ }
   })();
 
+  /* One-time fix (v16): George's rule is one reminder line per item, not one per
+     day. The six «دعم الرحلة» reminders become a single reminder whose note says
+     the recurrence; the six week items stay exactly as they are. */
+  (function fixTripReminders() {
+    try {
+      const FIX_KEY = 'looktictac.fixTripReminders';
+      if (localStorage.getItem(FIX_KEY)) return;
+      const raw = localStorage.getItem('looktictac.v3');
+      const d = raw ? (JSON.parse(raw) || {}) : {};
+      if (!Array.isArray(d.reminders)) d.reminders = [];
+      const isSeededTripReminder = (x) => x && /^seed-trip-.*-r$/.test(String(x.id || ''));
+      d.reminders = d.reminders.filter((x) => !isSeededTripReminder(x));
+      const title = 'دعم الرحلة';
+      const already = d.reminders.some((x) => x && String(x.title || '').trim() === title);
+      if (!already) {
+        d.reminders.push({ id: 'seed-trip-rem-once', title, done: false, section: 'normal', note: 'كل خميس لحد ٢١ يناير' });
+      }
+      const metaRaw = localStorage.getItem('looktictac.meta');
+      if (metaRaw) {
+        const meta = JSON.parse(metaRaw) || {};
+        Object.keys(meta).forEach((k) => { if (/^seed-trip-.*-r$/.test(k)) delete meta[k]; });
+        localStorage.setItem('looktictac.meta', JSON.stringify(meta));
+      }
+      localStorage.setItem('looktictac.v3', JSON.stringify(d));
+      localStorage.setItem(FIX_KEY, '1');
+    } catch (e) { /* storage blocked: nothing to fix */ }
+  })();
+
   const GUARD = { lttBackGuard: 1 };
   const H0 = history.length;   /* entries in this tab before the app added any */
   const LAYER = { lttLayer: 1 };
@@ -1524,7 +1552,7 @@
     } catch (e) { /* ignore */ }
   }
 
-  const BUILD = 'v15';
+  const BUILD = 'v16';
   try {
     const badge = document.createElement('div');
     badge.className = 'ltt-ver';
