@@ -137,6 +137,42 @@
     } catch (e) { /* storage blocked: nothing to fix */ }
   })();
 
+  /* One-time seed (v17): the Al Ahly v Al Ittihad Al Sakandary league match was
+     brought forward from 29 December to Monday 28 December 2026, 8:00 pm Cairo
+     (FilGoal, 14 Dec 2026). جدول الأسبوع only: no reminder line, nothing for
+     Google Calendar. If the old 29 December item is on the device it is moved
+     rather than duplicated, and a copy already on 28 December only gets its time.
+     Nothing else is touched. */
+  (function seedAhlyIttihad() {
+    try {
+      const SEED_KEY = 'looktictac.seedAhlyIttihad';
+      if (localStorage.getItem(SEED_KEY)) return;
+      const raw = localStorage.getItem('looktictac.v3');
+      const d = raw ? (JSON.parse(raw) || {}) : {};
+      if (!Array.isArray(d.week)) d.week = [];
+      const DATE = '2026-12-28';
+      const TIME = '20:00';
+      const TITLE = 'الأهلي × الاتحاد السكندري';
+      const isMatch = (x) => x && String(x.title || '').indexOf('الاتحاد') !== -1;
+      const setMatch = (x) => { x.time = TIME; x.unconfirmed = false; x.match = true; };
+      const already = d.week.find((x) => isMatch(x) && x.date === DATE);
+      if (already) {
+        setMatch(already);
+      } else {
+        const old = d.week.find((x) => isMatch(x) && x.date === '2026-12-29');
+        if (old) {
+          old.date = DATE;
+          setMatch(old);
+        } else {
+          d.week.push({ id: 'seed-ahly-ittihad-20261228', date: DATE, title: TITLE,
+            time: TIME, unconfirmed: false, done: false, match: true, note: '' });
+        }
+      }
+      localStorage.setItem('looktictac.v3', JSON.stringify(d));
+      localStorage.setItem(SEED_KEY, '1');
+    } catch (e) { /* storage blocked: nothing to seed into */ }
+  })();
+
   const GUARD = { lttBackGuard: 1 };
   const H0 = history.length;   /* entries in this tab before the app added any */
   const LAYER = { lttLayer: 1 };
@@ -1552,7 +1588,7 @@
     } catch (e) { /* ignore */ }
   }
 
-  const BUILD = 'v16';
+  const BUILD = 'v17';
   try {
     const badge = document.createElement('div');
     badge.className = 'ltt-ver';
