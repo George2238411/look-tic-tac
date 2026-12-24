@@ -342,7 +342,7 @@
     if (bar) return;
     var css = document.createElement('style');
     css.textContent = [
-      '.lttd-bar{position:fixed;left:12px;right:12px;bottom:12px;z-index:99999;display:flex;align-items:center;gap:10px;',
+      '.lttd-bar{position:static;margin:14px 12px 18px;display:flex;align-items:center;gap:10px;',
       'background:#fffdf9;border:1px solid #d9cfc7;border-radius:12px;padding:9px 12px;box-shadow:0 6px 20px rgba(0,0,0,.08);',
       'font:13px/1.4 "Noto Naskh Arabic",Tahoma,Arial,sans-serif;color:#20241f}',
       '.lttd-bar .t{flex:1;min-width:0}',
@@ -366,7 +366,35 @@
     barBtn.addEventListener('click', function () { onBarClick(); });
     bar.appendChild(barText);
     bar.appendChild(barBtn);
-    document.body.appendChild(bar);
+    placeBar();
+    try { setInterval(placeBar, 700); } catch (e) {}
+  }
+
+  /* الشريط جزء من المحتوى في آخر الشاشة، مش عايم فوقه */
+  function isShown(el) {
+    try {
+      var st = getComputedStyle(el);
+      return st.display !== 'none' && st.visibility !== 'hidden' && el.offsetHeight > 0;
+    } catch (e) { return false; }
+  }
+  function screenHost() {
+    var cal = document.querySelector('.ltt-cal');
+    if (cal && isShown(cal)) return cal;
+    var home = document.querySelector('.ltt-home');
+    if (home && isShown(home)) return home;
+    var root = null;
+    for (var i = 0; i < document.body.children.length; i++) {
+      var c = document.body.children[i];
+      if (c.tagName === 'DIV' && c.className !== 'ltt-home' && c.className !== 'ltt-ver' && c.className !== 'lttd-bar' && isShown(c)) { root = c; break; }
+    }
+    return root || document.body;
+  }
+  function placeBar() {
+    try {
+      if (!bar) return;
+      var host = screenHost();
+      if (host && bar.parentElement !== host) host.appendChild(bar);
+    } catch (e) {}
   }
 
   function setStatus(kind, detail) {
@@ -2394,7 +2422,7 @@
     } catch (e) { /* ignore */ }
   }
 
-  const BUILD = 'v19-label';
+  const BUILD = 'v20-bar';
   try {
     const badge = document.createElement('div');
     badge.className = 'ltt-ver';
