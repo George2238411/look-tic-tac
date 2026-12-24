@@ -19,6 +19,812 @@
 </head>
 <body>
 <div id="root"></div>
+<script>
+/* drive-core.js — منطق الدمج والتخزين لنسخة المزامنة مع الدرايف (منطق خالص، بدون شبكة).
+   الشكل المحفوظ على الدرايف:
+   { schema:2, rev:N, savedAt:"ISO", device:"...", data:{reminders:[],week:[],migrations:[]}, meta:{...} }
+*/
+(function (root, factory) {
+  if (typeof module === 'object' && module.exports) module.exports = factory();
+  else root.DriveCore = factory();
+})(typeof self !== 'undefined' ? self : this, function () {
+  'use strict';
+
+  function clone(o) { return o == null ? o : JSON.parse(JSON.stringify(o)); }
+
+  function normalize(doc) {
+    var d = clone(doc) || {};
+    if (!Array.isArray(d.reminders)) d.reminders = [];
+    if (!Array.isArray(d.week)) d.week = [];
+    if (!Array.isArray(d.migrations)) d.migrations = [];
+    d.migrations = d.migrations.filter(function (v, i, a) { return a.indexOf(v) === i; }).sort();
+    return d;
+  }
+
+  function canon(v) {
+    if (v === null || typeof v !== 'object') return JSON.stringify(v);
+    if (Array.isArray(v)) return '[' + v.map(canon).join(',') + ']';
+    return '{' + Object.keys(v).sort().map(function (k) { return JSON.stringify(k) + ':' + canon(v[k]); }).join(',') + '}';
+  }
+  function same(a, b) { return canon(a) === canon(b); }
+
+  function byId(list) {
+    var m = {};
+    (list || []).forEach(function (it) { if (it && it.id) m[it.id] = it; });
+    return m;
+  }
+
+  /* دمج قائمة بند-بند بثلاث نسخ: قاعدة (آخر مزامنة) + محلي + بعيد */
+  function mergeList(baseList, localList, remoteList, stats) {
+    var b = byId(baseList), l = byId(localList), r = byId(remoteList);
+    var ids = {}, out = [];
+    Object.keys(l).forEach(function (id) { ids[id] = 1; });
+    Object.keys(r).forEach(function (id) { ids[id] = 1; });
+    Object.keys(b).forEach(function (id) { ids[id] = 1; });
+
+    function push(it, from) { out.push(clone(it)); if (from === 'local') stats.keptLocal++; else if (from === 'remote') stats.fromRemote++; }
+
+    /* ترتيب محلي أولاً ثم البعيد، عشان ترتيب جورج يفضل زي ما هو */
+    var order = [];
+    (localList || []).forEach(function (it) { if (it && it.id && order.indexOf(it.id) < 0) order.push(it.id); });
+    (remoteList || []).forEach(function (it) { if (it && it.id && order.indexOf(it.id) < 0) order.push(it.id); });
+    (baseList || []).forEach(function (it) { if (it && it.id && order.indexOf(it.id) < 0) order.push(it.id); });
+
+    order.forEach(function (id) {
+      var bi = b[id], li = l[id], ri = r[id];
+      if (li && ri) {
+        if (same(li, ri)) return push(li, 'local');
+        if (bi && same(ri, bi)) return push(li, 'local');          /* البعيد ما اتغيرش: المحلي أحدث */
+        if (bi && same(li, bi)) return push(ri, 'remote');         /* المحلي ما اتغيرش: البعيد أحدث */
+        if (!bi) { stats.conflicts.push({ id: id, local: li, remote: ri }); return push(ri, 'remote'); }
+        stats.conflicts.push({ id: id, local: li, remote: ri });   /* تعارض حقيقي: البعيد يكسب والمحلي بيتحفظ */
+        return push(ri, 'remote');
+      }
+      if (li && !ri) {
+        if (!bi) return push(li, 'local');                          /* جديد محلي */
+        stats.deletedRemote++; return;                              /* كان موجود واتحذف من الدرايف */
+      }
+      if (ri && !li) {
+        if (!bi) return push(ri, 'remote');                         /* جديد من الدرايف */
+        stats.deletedLocal++; return;                               /* اتحذف محلي */
+      }
+      /* مش موجود في الاتنين: اتحذف */
+    });
+    return out;
+  }
+
+  function mergeMeta(baseMeta, localMeta, remoteMeta) {
+    var out = {}, b = baseMeta || {}, l = localMeta || {}, r = remoteMeta || {};
+    var ids = {};
+    Object.keys(l).forEach(function (k) { ids[k] = 1; });
+    Object.keys(r).forEach(function (k) { ids[k] = 1; });
+    Object.keys(ids).forEach(function (id) {
+      var bl = b[id], ll = l[id], rr = r[id];
+      if (!ll) { if (rr) out[id] = clone(rr); return; }
+      if (!rr) { if (!bl) out[id] = clone(ll); return; }
+      var m = Object.assign({}, rr, ll);
+      if (!m.eventId) m.eventId = rr.eventId || ll.eventId;         /* معرّف حدث التقويم ما يضيعش */
+      out[id] = m;
+    });
+    return out;
+  }
+
+  function merge3(base, local, remote) {
+    var stats = { keptLocal: 0, fromRemote: 0, deletedLocal: 0, deletedRemote: 0, conflicts: [] };
+    var b = base ? normalize(base.data || base) : null;
+    var l = normalize(local && local.data ? local.data : local);
+    var r = normalize(remote && remote.data ? remote.data : remote);
+    var doc = {
+      reminders: mergeList(b && b.reminders, l.reminders, r.reminders, stats),
+      week: mergeList(b && b.week, l.week, r.week, stats),
+      migrations: (function () {
+        var s = {};
+        [].concat(b && b.migrations || [], l.migrations || [], r.migrations || []).forEach(function (t) { s[t] = 1; });
+        return Object.keys(s).sort();
+      })()
+    };
+    var meta = mergeMeta(base && base.meta, local && local.meta, remote && remote.meta);
+    return { doc: doc, meta: meta, stats: stats };
+  }
+
+  function payload(doc, meta, rev, device) {
+    return {
+      schema: 2,
+      rev: rev || 1,
+      savedAt: new Date().toISOString(),
+      device: device || '',
+      data: normalize(doc),
+      meta: meta || {}
+    };
+  }
+
+  function counts(doc) {
+    var d = normalize(doc);
+    var c = { reminders: d.reminders.length, week: d.week.length, important: 0, pending: 0, done: 0, withRepeat: 0 };
+    d.reminders.forEach(function (it) {
+      if (it.section === 'important') c.important++;
+      if (it.section === 'pending') c.pending++;
+      if (it.done) c.done++;
+      if (it.repeat && it.repeat !== 'none') c.withRepeat++;
+    });
+    d.week.forEach(function (it) { if (it.done) c.done++; });
+    return c;
+  }
+
+  function isEmpty(doc) { var d = normalize(doc); return d.reminders.length === 0 && d.week.length === 0; }
+
+  function parsePayload(text) {
+    var j = JSON.parse(text);
+    if (!j || !j.data) throw new Error('bad-payload');
+    return { schema: j.schema || 1, rev: Number(j.rev || 1), savedAt: j.savedAt || '', device: j.device || '', data: normalize(j.data), meta: j.meta || {} };
+  }
+
+  return {
+    clone: clone, normalize: normalize, same: same, merge3: merge3, mergeList: mergeList,
+    mergeMeta: mergeMeta, payload: payload, counts: counts, isEmpty: isEmpty, parsePayload: parsePayload, canon: canon
+  };
+});
+
+</script>
+<script>
+/* drive-sync.js — مزامنة look tic tac مع ملف ظاهر في الدرايف.
+   نسخة اختبار: بتقرا وتكتب نفس مفاتيح البرنامج (looktictac.v3 و looktictac.meta)
+   وبتضيف طبقة مزامنة فوقهم. مفيش أي تغيير في app.js نفسه.
+
+   التصميم:
+   - الملف: مجلد «look-tic-tac» جوه الدرايف، وجواه look-tic-tac.json (ونسخة احتياطية look-tic-tac.previous.json).
+   - الصلاحية: drive.file فقط (ملفات البرنامج نفسه) — مش صلاحية الدرايف الكاملة.
+   - أول مرة على أي جهاز: اختيار صريح (ارفع بيانات الجهاز / نزّل بيانات الدرايف) مع أعداد كل ناحية.
+   - بعد كده: دمج ثلاثي (قاعدة آخر مزامنة + محلي + بعيد) فمفيش حذف بالغلط.
+   - لو الملف مش موجود أو فاضي: المحلي هو المصدر ويتعمل ملف جديد.
+*/
+(function () {
+  'use strict';
+
+  var DC = window.DriveCore || null;
+  function CORE() { if (!DC) DC = window.DriveCore; return DC; }
+  /* نسخة الاختبار بتشتغل على مفاتيح خاصة بيها، والنسخة الأساسية ما تتلمسش.
+     مفاتيح البرنامج الحالي بتتقرا مرة واحدة فقط كأساس للنقل. */
+  var KEY = 'looktictac.v3';
+  var META_KEY = 'looktictac.meta';
+  var LIVE_KEY = 'looktictac.v3';
+  var LIVE_META = 'looktictac.meta';
+  var BASE_KEY = 'lttDrive.base';
+  var TOK_KEY = 'lttDriveTok';
+  var DISPLACED_KEY = 'lttDrive.displaced';
+  var CONFLICT_KEY = 'lttDrive.conflicts';
+  var DEVICE_KEY = 'lttDrive.device';
+
+  var FOLDER_NAME = 'look-tic-tac';
+  var FILE_NAME = 'look-tic-tac.json';
+  var BACKUP_NAME = 'look-tic-tac.previous.json';
+  var SCOPE = 'https://www.googleapis.com/auth/drive.file';
+  var CLIENT_ID = '695132714470-hrnr161p3s3q9v32icvvqecoa83qnfk0.apps.googleusercontent.com';
+  var MOCK = /[?&]mockdrive=1/.test(location.search);
+
+  var busy = false, writing = false, pendingPush = null, appLoaded = false;
+  var DEBUG = /[?&]debug=1/.test(location.search);
+  function log() {
+    if (!DEBUG) return;
+    try {
+      var box = document.getElementById('lttdbg');
+      if (!box) { box = document.createElement('pre'); box.id = 'lttdbg'; box.style.cssText = 'position:fixed;top:0;left:0;right:0;z-index:999999;background:#000;color:#0f0;font:11px monospace;padding:6px;max-height:40vh;overflow:auto;direction:ltr;text-align:left'; document.documentElement.appendChild(box); }
+      box.textContent += Array.prototype.join.call(arguments, ' ') + '\n';
+    } catch (e) {}
+  }
+
+  /* ---------------- تخزين محلي ---------------- */
+  function readJSON(k) { try { return JSON.parse(localStorage.getItem(k) || 'null'); } catch (e) { return null; } }
+  function writeJSON(k, v) { writing = true; try { localStorage.setItem(k, JSON.stringify(v)); } finally { writing = false; } }
+  function readLocal() { return CORE().normalize(readJSON(KEY) || {}); }
+  function readMeta() { return readJSON(META_KEY) || {}; }
+  function readBase() { return readJSON(BASE_KEY); }
+  function canReload() {
+    try {
+      if (sessionStorage.getItem('lttDrive.reloaded') === '1') return false;
+      sessionStorage.setItem('lttDrive.reloaded', '1');
+      return true;
+    } catch (e) { return false; }
+  }
+  function writeLocal(doc, meta) {
+    writeJSON(KEY, CORE().normalize(doc));
+    writeJSON(META_KEY, meta || {});
+  }
+  function deviceName() {
+    var d = localStorage.getItem(DEVICE_KEY);
+    if (!d) { d = 'device-' + Math.random().toString(36).slice(2, 8); localStorage.setItem(DEVICE_KEY, d); }
+    return d;
+  }
+
+  /* ---------------- توكن جوجل ---------------- */
+  function loadTok() {
+    var j = readJSON(TOK_KEY);
+    if (j && j.t && Date.now() < Number(j.e) - 60000) return j;
+    return null;
+  }
+  function saveTok(t, exp) { writeJSON(TOK_KEY, { t: t, e: exp }); }
+  function hasToken() { return MOCK || !!loadTok(); }
+  function token() { return MOCK ? 'mock-token' : (loadTok() || {}).t; }
+
+  function ensureGis() {
+    return new Promise(function (res, rej) {
+      if (window.google && google.accounts && google.accounts.oauth2) return res();
+      var sc = document.createElement('script');
+      sc.src = 'https://accounts.google.com/gsi/client';
+      sc.async = true; sc.defer = true;
+      sc.onload = function () { res(); };
+      sc.onerror = function () { rej(new Error('gis')); };
+      document.head.appendChild(sc);
+    });
+  }
+
+  function signIn() {
+    if (MOCK) { saveTok('mock-token', Date.now() + 3600e3); return Promise.resolve('mock-token'); }
+    return ensureGis().then(function () {
+      return new Promise(function (res, rej) {
+        var client = google.accounts.oauth2.initTokenClient({
+          client_id: CLIENT_ID,
+          scope: SCOPE,
+          ux_mode: 'popup',
+          callback: function (r) {
+            if (r && r.access_token) {
+              saveTok(r.access_token, Date.now() + (Number(r.expires_in || 3600) * 1000));
+              res(r.access_token);
+            } else { rej(new Error('no-token')); }
+          }
+        });
+        client.requestAccessToken({ prompt: '' });
+      });
+    });
+  }
+
+  /* ---------------- الدرايف ---------------- */
+  function api(url, opts) {
+    opts = opts || {};
+    var headers = Object.assign({ Authorization: 'Bearer ' + token() }, opts.headers || {});
+    return fetch(url, Object.assign({}, opts, { headers: headers })).then(function (r) {
+      if (!r.ok) return r.text().then(function (t) { throw new Error('drive ' + r.status + ' ' + t.slice(0, 200)); });
+      return r;
+    });
+  }
+  function jget(url) { return api(url).then(function (r) { return r.json(); }); }
+
+  function ensureFolder() {
+    var q = encodeURIComponent("name='" + FOLDER_NAME + "' and mimeType='application/vnd.google-apps.folder' and trashed=false");
+    return jget('https://www.googleapis.com/drive/v3/files?q=' + q + '&spaces=drive&fields=files(id,name)').then(function (j) {
+      if (j.files && j.files.length) return j.files[0].id;
+      return api('https://www.googleapis.com/drive/v3/files?fields=id', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ name: FOLDER_NAME, mimeType: 'application/vnd.google-apps.folder' })
+      }).then(function (r) { return r.json(); }).then(function (f) { return f.id; });
+    });
+  }
+
+  function findFile(folderId, name) {
+    var q = encodeURIComponent("name='" + name + "' and '" + folderId + "' in parents and trashed=false");
+    return jget('https://www.googleapis.com/drive/v3/files?q=' + q + '&fields=files(id,name,modifiedTime,size)').then(function (j) {
+      return (j.files && j.files[0]) || null;
+    });
+  }
+
+  function readFile(id) {
+    return api('https://www.googleapis.com/drive/v3/files/' + id + '?alt=media').then(function (r) { return r.text(); });
+  }
+
+  function createFile(folderId, name, text) {
+    return api('https://www.googleapis.com/drive/v3/files?fields=id', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name: name, parents: [folderId], mimeType: 'application/json' })
+    }).then(function (r) { return r.json(); })
+      .then(function (f) { return updateFile(f.id, text); });
+  }
+
+  function updateFile(id, text) {
+    return api('https://www.googleapis.com/upload/drive/v3/files/' + id + '?uploadType=media&fields=id,modifiedTime', {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: text
+    }).then(function (r) { return r.json(); });
+  }
+
+  /* ---------------- واجهة الحالة ---------------- */
+  function el(tag, cls, text) {
+    var n = document.createElement(tag);
+    if (cls) n.className = cls;
+    if (text != null) n.textContent = text;
+    return n;
+  }
+
+  var bar = null, barText = null, barBtn = null;
+  function ui() {
+    if (bar) return;
+    var css = document.createElement('style');
+    css.textContent = [
+      '.lttd-bar{position:fixed;left:12px;right:12px;bottom:12px;z-index:99999;display:flex;align-items:center;gap:10px;',
+      'background:#fffdf9;border:1px solid #d9cfc7;border-radius:12px;padding:9px 12px;box-shadow:0 6px 20px rgba(0,0,0,.08);',
+      'font:13px/1.4 "Noto Naskh Arabic",Tahoma,Arial,sans-serif;color:#20241f}',
+      '.lttd-bar .t{flex:1;min-width:0}',
+      '.lttd-bar .t small{display:block;color:#6f6a63;font-size:11.5px}',
+      '.lttd-btn{border:1px solid #1E5B45;background:#1E5B45;color:#fff;border-radius:8px;padding:6px 11px;font:inherit;font-size:12.5px;font-weight:700;cursor:pointer;white-space:nowrap}',
+      '.lttd-btn.alt{background:#faf8f6;color:#20241f;border-color:#d9cfc7;font-weight:600}',
+      '.lttd-panel{position:fixed;inset:0;z-index:100000;background:rgba(24,28,24,.45);display:flex;align-items:flex-end;justify-content:center;padding:14px}',
+      '.lttd-card{background:#fff;border-radius:16px;max-width:520px;width:100%;padding:16px 16px 14px;font:14px/1.55 "Noto Naskh Arabic",Tahoma,Arial,sans-serif;color:#20241f}',
+      '.lttd-card h3{margin:0 0 6px;font-size:16px}',
+      '.lttd-card p{margin:6px 0;color:#4a4740;font-size:13px}',
+      '.lttd-card ul{margin:6px 0 10px;padding-inline-start:18px;font-size:13px}',
+      '.lttd-card .row{display:flex;gap:8px;margin-top:10px;flex-wrap:wrap}'
+    ].join('');
+    document.head.appendChild(css);
+
+    bar = el('div', 'lttd-bar');
+    barText = el('div', 't');
+    barText.innerHTML = '<span>الدرايف</span><small>لسه ما اتربطش</small>';
+    barBtn = el('button', 'lttd-btn', 'اربط الدرايف');
+    barBtn.type = 'button';
+    barBtn.addEventListener('click', function () { onBarClick(); });
+    bar.appendChild(barText);
+    bar.appendChild(barBtn);
+    document.body.appendChild(bar);
+  }
+
+  function setStatus(kind, detail) {
+    if (!barText) return;
+    var title = {
+      signin: 'مش مربوط بحساب جوجل',
+      ok: 'متزامن',
+      dirty: 'في تغييرات لسه ما اترفعتش',
+      busy: 'بيشتغل…',
+      error: 'حصلت مشكلة',
+      firstrun: 'محتاج تختار مرة واحدة'
+    }[kind] || kind;
+    barText.innerHTML = '';
+    barText.appendChild(el('span', null, 'الدرايف: ' + title));
+    barText.appendChild(el('small', null, detail || ''));
+    barBtn.textContent = (kind === 'signin') ? 'اربط الدرايف'
+      : (kind === 'error' ? 'حاول تاني' : 'مزامنة الآن');
+    bar.dataset.kind = kind;
+  }
+
+  function onBarClick() {
+    var kind = bar.dataset.kind;
+    if (kind === 'signin') {
+      setStatus('busy', 'بيفتح تسجيل الدخول');
+      signIn().then(function () { return syncNow({ interactive: true }); })
+        .catch(function () { setStatus('signin', 'لو النافذة اتحجبت، افتح البرنامج في كروم'); });
+      return;
+    }
+    syncNow({ interactive: true }).catch(function (e) { setStatus('error', String(e.message || e).slice(0, 90)); });
+  }
+
+  function firstRunPanel(local, meta, remote) {
+    var lc = CORE().counts(local), rc = CORE().counts(remote.data);
+    var wrap = el('div', 'lttd-panel');
+    var card = el('div', 'lttd-card');
+    card.appendChild(el('h3', null, 'أول مرة: بياناتك فين؟'));
+    card.appendChild(el('p', null, 'البرنامج لقى بيانات على الجهاز ده، وفي كمان ملف على الدرايف. اختار مرة واحدة، وبعد كده المزامنة تبقى لوحدها.'));
+
+    if (isSuspect(remote.data)) {
+      var warn = el('p', null, 'تنبيه: النسخة اللي على الدرايف ناقصة — مفيهاش ولا بند «هام» ولا «معلّق». بيانات الجهاز ده هي الأصل، فاختار «ارفع بيانات الجهاز ده».');
+      warn.style.cssText = 'background:#fdeceb;border:1px solid #e6bcb6;color:#8f2f1e;border-radius:8px;padding:8px;font-weight:700';
+      card.appendChild(warn);
+    }
+    var u1 = el('ul');
+    u1.appendChild(el('li', null, 'على الجهاز ده: ' + lc.reminders + ' تذكير (هام ' + lc.important + ' · معلّق ' + lc.pending + ' · خلص ' + lc.done + ') و' + lc.week + ' بند في جدول الأسبوع'));
+    u1.appendChild(el('li', null, 'على الدرايف: ' + rc.reminders + ' تذكير (هام ' + rc.important + ' · معلّق ' + rc.pending + ' · خلص ' + rc.done + ') و' + rc.week + ' بند في جدول الأسبوع'));
+    card.appendChild(u1);
+
+    var row = el('div', 'row');
+    var bDown = el('button', 'lttd-btn', 'نزّل بيانات الدرايف على الجهاز ده');
+    bDown.type = 'button';
+    bDown.addEventListener('click', function () {
+      writeJSON(DISPLACED_KEY, { at: new Date().toISOString(), data: local, meta: meta });
+      writeLocal(remote.data, remote.meta);
+      writeJSON(BASE_KEY, { rev: remote.rev, data: remote.data, meta: remote.meta });
+      wrap.remove();
+      setStatus('ok', 'اتنزلت بيانات الدرايف · ' + rc.reminders + ' تذكير');
+      location.reload();
+    });
+    var bUp = el('button', 'lttd-btn alt', 'ارفع بيانات الجهاز ده');
+    bUp.type = 'button';
+    bUp.addEventListener('click', function () {
+      /* رفع آمن: دمج مع البعيد بدل استبداله، فمافيش حاجة تضيع */
+      var m = CORE().merge3(null, { data: local, meta: meta }, remote);
+      writeJSON(DISPLACED_KEY, { at: new Date().toISOString(), data: remote.data, meta: remote.meta });
+      writeLocal(m.doc, m.meta);
+      wrap.remove();
+      pushToDrive(m.doc, m.meta, remote.rev).then(function () {
+        setStatus('ok', 'اترفعت بيانات الجهاز ده واتدمجت');
+        setTimeout(function () { location.reload(); }, 400);
+      }).catch(function (e) { setStatus('error', String(e.message || e).slice(0, 90)); });
+    });
+    row.appendChild(bDown); row.appendChild(bUp);
+    card.appendChild(row);
+    wrap.appendChild(card);
+    document.body.appendChild(wrap);
+  }
+
+  /* ---------------- استيراد نسخة يبعتها جورج ---------------- */
+  function parseBackup(text) {
+    var t = String(text || '').trim();
+    if (!t) throw new Error('مفيش نص');
+    if (t.indexOf('{') > 0) t = t.slice(t.indexOf('{'));      /* نشيل سطر «look-tic-tac backup ...» */
+    var j = JSON.parse(t);
+    if (!j || (!Array.isArray(j.reminders) && !Array.isArray(j.week))) throw new Error('الشكل مش مفهوم');
+    return { reminders: j.reminders || [], week: j.week || [] };
+  }
+
+  function importPanel() {
+    var wrap = el('div', 'lttd-panel');
+    var card = el('div', 'lttd-card');
+    card.appendChild(el('h3', null, 'استيراد نسخة كاملة'));
+    card.appendChild(el('p', null, 'الصق نص النسخة الاحتياطية اللي طلع من البرنامج الأساسي. النسخة دي بتتضاف على الموجود — مش بتمسح حاجة، ومش بتنزل قايمة أنقص فوق قايمتك.'));
+
+    var ta = document.createElement('textarea');
+    ta.className = 'tz-input';
+    ta.rows = 5;
+    ta.style.cssText = 'width:100%;font:12px monospace;direction:ltr;text-align:left;border:1px solid #d9cfc7;border-radius:8px;padding:8px';
+    card.appendChild(ta);
+
+    var out = el('div');
+    out.style.cssText = 'font-size:13px;color:#4a4740;margin-top:8px;white-space:pre-wrap';
+    card.appendChild(out);
+
+    var row = el('div', 'row');
+    var check = el('button', 'lttd-btn alt', 'افحص النسخة');
+    check.type = 'button';
+    var replaceBtn = el('button', 'lttd-btn', 'استبدل بيانات الجهاز بالنسخة دي');
+    replaceBtn.type = 'button';
+    replaceBtn.disabled = true;
+    var apply = el('button', 'lttd-btn alt', 'أضف الناقص بس');
+    apply.type = 'button';
+    apply.disabled = true;
+    var cancel = el('button', 'lttd-btn alt', 'إغلاق');
+    cancel.type = 'button';
+    cancel.addEventListener('click', function () { wrap.remove(); });
+
+    var parsed = null;
+
+    function buildDoc(exp) {
+      var cur = readLocal();
+      var stamp = Date.now().toString(36);
+      var doc = { reminders: [], week: [], migrations: cur.migrations || [] };
+      exp.reminders.forEach(function (x, i) {
+        var title = String(x.title || '').trim();
+        if (!title) return;
+        doc.reminders.push({
+          id: 'exp-' + stamp + '-' + i,
+          title: title,
+          section: x.section || 'normal',
+          done: !!x.done,
+          time: x.time || '',
+          note: x.note || '',
+          repeat: 'none',
+          notifyBefore: x.before || 0
+        });
+      });
+      exp.week.forEach(function (x, i) {
+        if (!x.date || !String(x.title || '').trim()) return;
+        doc.week.push({
+          id: 'expw-' + stamp + '-' + i,
+          date: x.date,
+          title: String(x.title || '').trim(),
+          done: !!x.done,
+          time: x.time || '',
+          unconfirmed: false,
+          note: x.note || ''
+        });
+      });
+      return doc;
+    }
+
+    check.addEventListener('click', function () {
+      try {
+        parsed = parseBackup(ta.value);
+        var cur = readLocal();
+        var imp = parsed.reminders.filter(function (x) { return x.section === 'important'; }).length;
+        var pen = parsed.reminders.filter(function (x) { return x.section === 'pending'; }).length;
+        var done = parsed.reminders.filter(function (x) { return x.done; }).length;
+        var doneW = parsed.week.filter(function (x) { return x.done; }).length;
+        var haveT = {};
+        (cur.reminders || []).forEach(function (x) { haveT[String(x.title || '').trim()] = 1; });
+        var newOnes = parsed.reminders.filter(function (x) { return !haveT[String(x.title || '').trim()]; });
+        out.textContent = 'النسخة: ' + parsed.reminders.length + ' تذكير (هام ' + imp + ' · معلّق ' + pen + ' · خلص ' + done + ') و'
+          + parsed.week.length + ' بند جدول (خلص ' + doneW + ').\n'
+          + 'على الجهاز دلوقتي: ' + (cur.reminders || []).length + ' تذكير و' + (cur.week || []).length + ' بند جدول.\n'
+          + 'جديد في النسخة: ' + newOnes.length + ' تذكير.';
+        replaceBtn.disabled = parsed.reminders.length < (cur.reminders || []).length || parsed.reminders.length === 0;
+        apply.disabled = false;
+        if (replaceBtn.disabled) out.textContent += '\n(النسخة أنقص من اللي على الجهاز، فمش هينفع تستبدلها — ينفع تضيف الناقص بس.)';
+      } catch (e) {
+        parsed = null; apply.disabled = true; replaceBtn.disabled = true;
+        out.textContent = 'مش قادر أقرا النسخة: ' + (e.message || e);
+      }
+    });
+
+    replaceBtn.addEventListener('click', function () {
+      if (!parsed) return;
+      var cur = readLocal();
+      writeJSON(DISPLACED_KEY, { at: new Date().toISOString(), data: cur, meta: readMeta() });
+      var doc = buildDoc(parsed);
+      writeLocal(doc, {});
+      wrap.remove();
+      setStatus('busy', 'بيستبدل ويرفع');
+      syncNow({ force: true }).then(function () {
+        var c = CORE().counts(readLocal());
+        setStatus('ok', c.reminders + ' تذكير (هام ' + c.important + ' · معلّق ' + c.pending + ' · خلص ' + c.done + ') · ' + c.week + ' بند جدول');
+        setTimeout(function () { location.reload(); }, 600);
+      }).catch(function (e) { setStatus('error', String(e.message || e).slice(0, 90)); });
+    });
+
+    row.appendChild(check); row.appendChild(replaceBtn); row.appendChild(apply); row.appendChild(cancel);
+    card.appendChild(row);
+    wrap.appendChild(card);
+    document.body.appendChild(wrap);
+  }
+
+  /* ---------------- المزامنة ---------------- */
+  function pushToDrive(doc, meta, prevRev) {
+    if (CORE().isEmpty(doc)) return Promise.reject(new Error('رفض رفع قايمة فاضية'));
+    return ensureFolder().then(function (folderId) {
+      return findFile(folderId, FILE_NAME).then(function (f) {
+        var payload = CORE().payload(doc, meta, (prevRev || 0) + 1, deviceName());
+        var text = JSON.stringify(payload, null, 2);
+        /* نقرا المحتوى القديم قبل ما نكتب فوقه، عشان النسخة الاحتياطية تبقى هي القديمة */
+        var chain = f
+          ? readFile(f.id).catch(function () { return ''; }).then(function (prevText) {
+              return updateFile(f.id, text).then(function () { return prevText; });
+            })
+          : createFile(folderId, FILE_NAME, text).then(function () { return ''; });
+        return chain.then(function (prevText) {
+          if (!prevText) return;
+          return findFile(folderId, BACKUP_NAME).then(function (bf) {
+            return bf ? Promise.resolve() : createFile(folderId, BACKUP_NAME, prevText);
+          }).catch(function () { /* النسخة الاحتياطية مش شرط */ });
+        }).then(function () {
+          writeJSON(BASE_KEY, { rev: payload.rev, data: doc, meta: meta });
+          return payload.rev;
+        });
+      });
+    });
+  }
+
+  function syncNow(opts) {
+    opts = opts || {};
+    if (busy) return Promise.resolve('busy');
+    busy = true;
+    setStatus('busy', 'بيقرا من الدرايف');
+    return Promise.resolve().then(function () {
+      if (!hasToken()) {
+        if (opts.interactive) return signIn().then(function () { return syncNow(opts); });
+        setStatus('signin', 'اضغط عشان تربط الدرايف');
+        return 'signin';
+      }
+      return ensureFolder().then(function (folderId) {
+        return findFile(folderId, FILE_NAME).then(function (f) {
+          var local = readLocal(), meta = readMeta(), base = readBase();
+          log('syncNow: file=', !!f, 'local=', (local.reminders || []).length, 'base=', !!base);
+
+          /* حماية: لو المحلي بقى فاضي وفيه قاعدة فيها بيانات، نرجّع المحلي من القاعدة */
+          if (CORE().isEmpty(local) && base && !CORE().isEmpty(base.data)) {
+            local = CORE().normalize(base.data); meta = base.meta || {};
+            writeLocal(local, meta);
+            log('restored local from base');
+          }
+
+          /* 1) مفيش ملف على الدرايف */
+          if (!f) {
+            if (CORE().isEmpty(local)) { setStatus('ok', 'مفيش بيانات لسه'); return 'empty'; }
+            return pushToDrive(local, meta, 0).then(function () { setStatus('ok', 'اتعمل ملف جديد على الدرايف'); return 'created'; });
+          }
+
+          return readFile(f.id).then(function (text) {
+            var remote = null;
+            try { remote = CORE().parsePayload(text); } catch (e) { remote = null; }
+
+            /* 2) ملف فاضي أو تالف: منمسحش بياناته */
+            if (!remote || CORE().isEmpty(remote.data)) {
+              if (CORE().isEmpty(local)) { setStatus('ok', 'مفيش بيانات لسه'); return 'empty'; }
+              return pushToDrive(local, meta, remote ? remote.rev : 0).then(function () { setStatus('ok', 'الملف كان فاضي — اتعمل من بيانات الجهاز'); return 'recreated'; });
+            }
+
+            /* 3) النسخة اللي على الدرايف ناقصة وبيانات الجهاز أغنى: بيانات الجهاز هي الأصل */
+            if (!base && remoteThinner(remote.data, local)) {
+              writeJSON(DISPLACED_KEY, { at: new Date().toISOString(), data: remote.data, meta: remote.meta });
+              return pushToDrive(local, meta, remote.rev).then(function (rev) {
+                var cc = CORE().counts(local);
+                setStatus('ok', 'استبدلت نسخة الدرايف الناقصة · ' + cc.reminders + ' تذكير (هام ' + cc.important + ' · معلّق ' + cc.pending + ') · ' + cc.week + ' بند جدول');
+                return 'replaced-thin';
+              });
+            }
+
+            /* 3ب) أول مرة على الجهاز ده: دمج تلقائي، من غير أي اختيار */
+            if (!base) {
+              if (CORE().isEmpty(local)) {
+                writeLocal(remote.data, remote.meta);
+                writeJSON(BASE_KEY, { rev: remote.rev, data: remote.data, meta: remote.meta });
+                setStatus('ok', 'اتنزلت بيانات الدرايف');
+                if (appLoaded && canReload()) setTimeout(function () { location.reload(); }, 300);
+                return 'pulled';
+              }
+              var m0 = CORE().merge3(null, { data: local, meta: meta }, remote);
+              writeJSON(DISPLACED_KEY, { at: new Date().toISOString(), data: remote.data, meta: remote.meta });
+              writeLocal(m0.doc, m0.meta);
+              return pushToDrive(m0.doc, m0.meta, remote.rev).then(function (rev) {
+                var c0 = CORE().counts(m0.doc);
+                setStatus('ok', 'اتزامنت · ' + c0.reminders + ' تذكير (هام ' + c0.important + ' · معلّق ' + c0.pending + ')');
+                if (appLoaded && canReload()) setTimeout(function () { location.reload(); }, 400);
+                return 'merged-first';
+              });
+            }
+
+            /* 4) دمج ثلاثي */
+            var m = CORE().merge3(base, { data: local, meta: meta }, remote);
+            if (m.stats.conflicts.length) {
+              var prev = readJSON(CONFLICT_KEY) || [];
+              writeJSON(CONFLICT_KEY, prev.concat([{ at: new Date().toISOString(), items: m.stats.conflicts }]).slice(-5));
+            }
+            var localChanged = !CORE().same(m.doc, local) || !CORE().same(m.meta, meta);
+            var remoteChanged = !CORE().same(m.doc, remote.data) || !CORE().same(m.meta, remote.meta);
+
+            if (localChanged) {
+              writeLocal(m.doc, m.meta);
+              if (appLoaded && canReload()) setTimeout(function () { location.reload(); }, 300);
+            }
+            if (remoteChanged || opts.force) {
+              return pushToDrive(m.doc, m.meta, remote.rev).then(function (rev) {
+                var cc = CORE().counts(m.doc);
+                setStatus('ok', cc.reminders + ' تذكير (هام ' + cc.important + ' · معلّق ' + cc.pending + ') · ' + cc.week + ' بند جدول · نسخة ' + rev);
+                return 'pushed';
+              });
+            }
+            writeJSON(BASE_KEY, { rev: remote.rev, data: m.doc, meta: m.meta });
+            var c = CORE().counts(m.doc);
+            setStatus('ok', (isSuspect(m.doc) ? '⚠️ نسخة ناقصة · ' : '') + c.reminders + ' تذكير (هام ' + c.important + ' · معلّق ' + c.pending + ' · خلص ' + c.done + ') · ' + c.week + ' بند جدول · نسخة ' + remote.rev);
+            return 'noop';
+          });
+        });
+      });
+    }).catch(function (e) {
+      setStatus('error', String(e.message || e).slice(0, 90));
+      throw e;
+    }).then(function (r) { busy = false; return r; }, function (e) { busy = false; throw e; });
+  }
+
+  function suspectScreen(remote) {
+    var c = CORE().counts(remote.data);
+    var wrap = el('div', 'lttd-panel');
+    var card = el('div', 'lttd-card');
+    card.appendChild(el('h3', null, 'مش لاقي قائمتك على الجهاز ده'));
+    card.appendChild(el('p', null, 'النسخة اللي على الدرايف ناقصة (' + c.reminders + ' تذكير بس، مفيش «هام» ولا «معلّق»)، فمش هعرضها عشان ما تختلطش بقايمتك.'));
+    card.appendChild(el('p', null, 'افتح اللينك ده في نفس المتصفح اللي بتفتح منه برنامجك (مش تصفح خاص). أول ما يلاقي قائمتك هيرفعها لوحده ويستبدل النسخة الناقصة.'));
+    var row = el('div', 'row');
+    var b = el('button', 'lttd-btn', 'حاول تاني');
+    b.type = 'button';
+    b.addEventListener('click', function () { wrap.remove(); location.reload(); });
+    row.appendChild(b);
+    card.appendChild(row);
+    wrap.appendChild(card);
+    document.body.appendChild(wrap);
+    setStatus('error', 'الدرايف فيه نسخة ناقصة — مش هعرضها');
+  }
+
+  /* لو مفيش ملف على الدرايف: نأكد الرفع مرة واحدة */
+  /* نسخة مشكوك فيها: فيها تذكيرات بس مفيش ولا «هام» ولا «معلّق» */
+  function isSuspect(doc) {
+    var c = CORE().counts(doc);
+    return c.reminders > 0 && c.important === 0 && c.pending === 0;
+  }
+
+  /* الدرايف أنقص من الجهاز: بنود أقل، و«هام + معلّق» أقل */
+  function remoteThinner(remoteDoc, localDoc) {
+    var r = CORE().counts(remoteDoc), l = CORE().counts(localDoc);
+    return (l.reminders > r.reminders) && ((l.important + l.pending) > (r.important + r.pending));
+  }
+
+  function firstRunUploadOnly(local, meta) {
+    var c = CORE().counts(local);
+    var wrap = el('div', 'lttd-panel');
+    var card = el('div', 'lttd-card');
+    card.appendChild(el('h3', null, 'أول مزامنة: نرفع بيانات الجهاز ده؟'));
+    card.appendChild(el('p', null, 'مفيش ملف لسه على الدرايف. هنرفع اللي على الجهاز ده كأساس، وبعد كده أي جهاز تفتحه هيلاقي نفس القائمة.'));
+    var u = el('ul');
+    u.appendChild(el('li', null, c.reminders + ' تذكير (هام ' + c.important + ' · معلّق ' + c.pending + ' · خلص ' + c.done + ')'));
+    u.appendChild(el('li', null, c.week + ' بند في جدول الأسبوع'));
+    u.appendChild(el('li', null, c.withRepeat + ' بند عليه تكرار'));
+    card.appendChild(u);
+    var row = el('div', 'row');
+    var b = el('button', 'lttd-btn', 'ارفع بيانات الجهاز ده');
+    b.type = 'button';
+    b.addEventListener('click', function () {
+      wrap.remove();
+      setStatus('busy', 'بيرفع');
+      pushToDrive(local, meta, 0).then(function () { setStatus('ok', 'اترفعت بيانات الجهاز ده'); })
+        .catch(function (e) { setStatus('error', String(e.message || e).slice(0, 90)); });
+    });
+    var b2 = el('button', 'lttd-btn alt', 'بعدين');
+    b2.type = 'button';
+    b2.addEventListener('click', function () { wrap.remove(); setStatus('dirty', 'لسه ما اترفعش'); });
+    row.appendChild(b); row.appendChild(b2);
+    card.appendChild(row);
+    wrap.appendChild(card);
+    document.body.appendChild(wrap);
+  }
+
+  /* ---------------- اعتراض تغييرات البرنامج ---------------- */
+  function hookStorage() {
+    var orig = Storage.prototype.setItem;
+    Storage.prototype.setItem = function (k, v) {
+      orig.call(this, k, v);
+      if (writing) return;
+      if (k === KEY || k === META_KEY) schedulePush();
+    };
+  }
+
+  function schedulePush() {
+    if (!readBase()) return;           /* لسه ما اتقررش الأساس */
+    if (!hasToken()) { setStatus('signin', 'في تغييرات محفوظة على الجهاز، ولسه مش مربوط'); return; }
+    setStatus('dirty', 'هيرفع بعد لحظة');
+    if (pendingPush) clearTimeout(pendingPush);
+    pendingPush = setTimeout(function () {
+      pendingPush = null;
+      syncNow({}).catch(function () { /* الحالة اتعرضت */ });
+    }, 1200);
+  }
+
+  /* ---------------- تشغيل ---------------- */
+  function installMock() {
+    if (!MOCK) return;
+    var realFetch = window.fetch.bind(window);
+    window.fetch = function (url, opts) {
+      var u = String(url);
+      if (u.indexOf('https://www.googleapis.com/') === 0) {
+        return realFetch(location.origin + '/mockdrive/' + u.slice('https://www.googleapis.com/'.length), opts);
+      }
+      return realFetch(url, opts);
+    };
+    saveTok('mock-token', Date.now() + 3600e3);
+  }
+
+  function loadApp() {
+    /* البرنامج نفسه محمّل في الصفحة، فمفيش داعي نحمّله تاني */
+    appLoaded = true;
+    log('app ready; local reminders=', (readLocal().reminders || []).length);
+    ui();
+    if (hasToken()) {
+      syncNow({}).catch(function () { /* الحالة اتعرضت */ });
+    } else {
+      setStatus('signin', 'اضغط «اربط الدرايف» مرة واحدة');
+    }
+  }
+
+  function start() {
+    installMock();
+    hookStorage();
+    loadApp();
+  }
+
+  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', start);
+  else start();
+
+  function forcePull() {
+    return ensureFolder()
+      .then(function (fid) { return findFile(fid, FILE_NAME); })
+      .then(function (f) { if (!f) throw new Error('مفيش ملف'); return readFile(f.id); })
+      .then(function (text) {
+        var r = CORE().parsePayload(text);
+        writeLocal(r.data, r.meta);
+        writeJSON(BASE_KEY, { rev: r.rev, data: r.data, meta: r.meta });
+        location.reload();
+        return r.rev;
+      });
+  }
+
+  window.LttDrive = { syncNow: syncNow, signIn: signIn, readLocal: readLocal, readMeta: readMeta, forcePull: forcePull };
+})();
+
+</script>
 <script src="./app.js" defer></script>
 <script>
 /* look tic tac - Back button, version 3 (2026-12-14)
@@ -1588,7 +2394,7 @@
     } catch (e) { /* ignore */ }
   }
 
-  const BUILD = 'v17';
+  const BUILD = 'v18-sync';
   try {
     const badge = document.createElement('div');
     badge.className = 'ltt-ver';
