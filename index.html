@@ -59,6 +59,13 @@
     if (kind === 'week') return 'w|' + normText(it.date) + '|' + normText(it.time) + '|' + normText(it.title);
     return 'r|' + normText(it.title) + '|' + normText(it.section) + '|' + normText(it.time) + '|' + normText(it.date);
   }
+
+  /* بنود البرنامج الافتراضية (اللي البرنامج بيحطها لوحده على أي جهاز جديد):
+     ids على شكل card2026xxxx أو b52 أو seed-ny-... أو w7.
+     دي مش بيانات المستخدم، فمش بنرفعها ولا بننزّلها لو مش موجودة عنده أصلاً. */
+  var DEFAULT_ID = /^(card\d{8}|b\d{1,3}|seed-[a-z]+-.+|w\d{1,3})$/;
+  function isDefaultItem(it) { return !!(it && it.id && DEFAULT_ID.test(String(it.id))); }
+
   function richer(a, b) {
     if (!!a.done !== !!b.done) return !!a.done;
     if (!!a.id !== !!b.id) return !!a.id;
@@ -73,7 +80,7 @@
       else if (richer(it, map[k])) { map[k] = it; }
     });
     return {
-    itemKey: itemKey, dedupe: dedupe, map: map, order: order };
+    itemKey: itemKey, dedupe: dedupe, isDefaultItem: isDefaultItem, map: map, order: order };
   }
   function dedupe(list, kind) {
     var k = keyed(list, kind);
@@ -89,6 +96,16 @@
   /* دمج قائمة بند-بند بثلاث نسخ: قاعدة (آخر مزامنة) + محلي + بعيد.
      المطابقة بالمحتوى (تاريخ + وقت + عنوان + قسم)، عشان تغيّر الـid مايعملش نسخة جديدة. */
   function mergeList(baseList, localList, remoteList, stats, kind) {
+    /* جهاز جديد ما لوش أي بند مشترك مع آخر مزامنة: ده مش حذف، ده جهاز لسه ما نزلش البيانات */
+    var bk = keyed(baseList, kind);
+    var baseKeys = bk.order.length;
+    function shares(list) {
+      var n = 0;
+      keyed(list, kind).order.forEach(function (k) { if (bk.map[k]) n++; });
+      return n;
+    }
+    var localFresh = baseKeys > 0 && shares(localList) === 0;
+    var remoteFresh = baseKeys > 0 && shares(remoteList) === 0;
     var b = keyed(baseList, kind), l = keyed(localList, kind), r = keyed(remoteList, kind);
     var out = [], seen = {};
     function push(it, from) {
@@ -113,11 +130,13 @@
         return push(ri, 'remote');
       }
       if (li && !ri) {
-        if (!bi) return push(li, 'local');                          /* جديد محلي */
+        if (!bi) { if (isDefaultItem(li)) return; return push(li, 'local'); } /* الافتراضي ما يترفعش */
+        if (remoteFresh) return push(li, 'local');                  /* الدرايف لسه افتراضي: مش حذف */
         stats.deletedRemote++; return;                              /* كان موجود واتحذف من الدرايف */
       }
       if (ri && !li) {
-        if (!bi) return push(ri, 'remote');                         /* جديد من الدرايف */
+        if (!bi) { if (isDefaultItem(ri)) return; return push(ri, 'remote'); } /* الافتراضي ما ينزلش */
+        if (localFresh) return push(ri, 'remote');                  /* الجهاز لسه جديد: مش حذف */
         stats.deletedLocal++; return;                               /* اتحذف محلي */
       }
     });
@@ -2465,7 +2484,7 @@
     } catch (e) { /* ignore */ }
   }
 
-  const BUILD = 'v21-dedupe';
+  const BUILD = 'v22-defaults';
   try {
     const badge = document.createElement('div');
     badge.className = 'ltt-ver';
