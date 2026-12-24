@@ -690,6 +690,24 @@
         setStatus('signin', 'اضغط عشان تربط الدرايف');
         return 'signin';
       }
+      var pendingClean = readJSON(CLEAN_KEY);
+      if (pendingClean && !pendingClean.pushed) {
+        return ensureFolder().then(function (folderId) {
+          return findFile(folderId, FILE_NAME).then(function (f) {
+            var revP = 0;
+            var readPrev = f ? readFile(f.id).then(function (txt) { try { revP = CORE().parsePayload(txt).rev || 0; } catch (e) {} }).catch(function () {}) : Promise.resolve();
+            return readPrev.then(function () {
+              var docC = readLocal();
+              return pushToDrive(docC, readMeta(), revP).then(function () {
+                pendingClean.pushed = true; pendingClean.pushedAt = new Date().toISOString();
+                writeJSON(CLEAN_KEY, pendingClean);
+                setStatus('ok', 'اتنضف جدول الأسبوع · ' + (docC.week || []).length + ' بند');
+                return 'cleaned';
+              });
+            });
+          });
+        });
+      }
       return ensureFolder().then(function (folderId) {
         return findFile(folderId, FILE_NAME).then(function (f) {
           var local = readLocal(), meta = readMeta(), base = readBase();
@@ -889,9 +907,51 @@
     }
   }
 
+
+  /* ---- تنضيف مرة واحدة لجدول الأسبوع ----
+     بنقارن بصمة (العنوان + التاريخ + الوقت) بقايمة جورج الأصلية.
+     البصمات بس هي اللي في الصفحة، مش نص قايمته. */
+  var WEEK_KEEP = {'00c9826514c55bef': 1, '04b1ed17291e3db1': 1, '04f3ab4c2cc50986': 1, '05d85b7b951ce109': 1, '05e155d79525db65': 1, '09d25199912157eb': 1, '14e27379af21f39b': 1, '1823dffc93ae5f1a': 1, '1bac5a50e8e880a2': 1, '1bb554ace8cbfe8e': 1, '1bbfe208e8d4f8ea': 1, '1fb9d826e4c5e814': 1, '1fc46582e4d07570': 1, '28079e8a98d3fa94': 1, '2a8df35006f1bd5a': 1, '30eef2a16b7e158b': 1, '4418f8ff76a58e05': 1, '6246d6ecab04e362': 1, '62db17fe220db5dc': 1, '644d95d7ad02a7f1': 1, '64582333acf81a95': 1, '68491ef5a9071ed3': 1, '7ac315645cf6ce56': 1, '88c37ee2fc38d6b0': 1, '91826064487f92da': 1, '9771184cda1fefe2': 1, '977ba5a8da156286': 1, '9b6ca16ad5fd5754': 1, '9b772ec6d61b6c68': 1, '9b802922d610df0c': 1, 'aef1f62f487fbba1': 1, 'b00ce9c5457c1e87': 1, 'b12d18877e422f69': 1, 'bad3bb9fca56f9c9': 1, 'bdfd654099559796': 1, 'c8e229f13e006eab': 1, 'cf4927c24ca70718': 1, 'd1b0af183ff5817a': 1, 'd5ac38363be670a4': 1, 'd7b48a213df7bceb': 1, 'd7fa07af5776d341': 1, 'dbf3fdcd537b4a23': 1, 'dc1212e1535d350f': 1, 'fb0702c4d975e3ae': 1, 'ff0c46fd235c31eb': 1};
+  var CLEAN_KEY = 'lttDrive.cleanupWeek.v1';
+  function normKey(v) {
+    var s = String(v == null ? '' : v);
+    s = s.replace(/[\u0660-\u0669]/g, function (c) { return String.fromCharCode(c.charCodeAt(0) - 0x0660 + 48); });
+    s = s.replace(/[\u06F0-\u06F9]/g, function (c) { return String.fromCharCode(c.charCodeAt(0) - 0x06F0 + 48); });
+    return s.replace(/\s+/g, ' ').trim();
+  }
+  function wkKey(it) { return normKey(it && it.title) + '|' + normKey(it && it.date) + '|' + normKey(it && it.time); }
+  function fnv(bytes, seed) {
+    var h = seed >>> 0;
+    for (var i = 0; i < bytes.length; i++) { h ^= bytes[i]; h = Math.imul(h, 16777619) >>> 0; }
+    return ('0000000' + h.toString(16)).slice(-8);
+  }
+  function keepHash(it) {
+    try {
+      var b = new TextEncoder().encode(wkKey(it));
+      return fnv(b, 0x811c9dc5) + fnv(b, 0x01000193);
+    } catch (e) { return ''; }
+  }
+  function weekCleanupOnce() {
+    try {
+      if (localStorage.getItem(CLEAN_KEY)) return false;
+      var doc = readLocal();
+      var before = (doc.week || []).length;
+      if (!before) return false;
+      var kept = (doc.week || []).filter(function (it) { return !!WEEK_KEEP[keepHash(it)]; });
+      /* حماية: لو المطابقة طلعت أقل من ٤٠ بند، يبقى فيه مشكلة في القراءة — ما نمسحش حاجة */
+      if (kept.length < 40 || kept.length >= before) { log('cleanup skipped', kept.length, before); return false; }
+      doc.week = kept;
+      writeLocal(doc, readMeta());
+      writeJSON(CLEAN_KEY, { at: new Date().toISOString(), before: before, after: kept.length, pushed: false });
+      log('cleanup week', before, '->', kept.length);
+      return true;
+    } catch (e) { return false; }
+  }
+
   function start() {
     installMock();
     hookStorage();
+    try { weekCleanupOnce(); } catch (e) {}
     loadApp();
   }
 
@@ -2484,7 +2544,7 @@
     } catch (e) { /* ignore */ }
   }
 
-  const BUILD = 'v22-defaults';
+  const BUILD = 'v23-cleanup';
   try {
     const badge = document.createElement('div');
     badge.className = 'ltt-ver';
