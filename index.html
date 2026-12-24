@@ -37,6 +37,8 @@
     if (!Array.isArray(d.reminders)) d.reminders = [];
     if (!Array.isArray(d.week)) d.week = [];
     if (!Array.isArray(d.migrations)) d.migrations = [];
+    d.reminders = dedupe(d.reminders, 'reminders');
+    d.week = dedupe(d.week, 'week');
     d.migrations = d.migrations.filter(function (v, i, a) { return a.indexOf(v) === i; }).sort();
     return d;
   }
@@ -48,36 +50,66 @@
   }
   function same(a, b) { return canon(a) === canon(b); }
 
+
+  /* هوية البند: بالمحتوى مش بالـid، لأن البرنامج بيولّد ids جديدة كل مرة
+     فالدمج كان بيعتبر نفس البند بند جديد ويضيف نسخة زيادة. */
+  function normText(s) { return String(s == null ? '' : s).replace(/\s+/g, ' ').trim(); }
+  function itemKey(it, kind) {
+    if (!it || typeof it !== 'object') return null;
+    if (kind === 'week') return 'w|' + normText(it.date) + '|' + normText(it.time) + '|' + normText(it.title);
+    return 'r|' + normText(it.title) + '|' + normText(it.section) + '|' + normText(it.time) + '|' + normText(it.date);
+  }
+  function richer(a, b) {
+    if (!!a.done !== !!b.done) return !!a.done;
+    if (!!a.id !== !!b.id) return !!a.id;
+    return Object.keys(a).length > Object.keys(b).length;
+  }
+  function keyed(list, kind) {
+    var map = {}, order = [];
+    (list || []).forEach(function (it) {
+      if (!it || typeof it !== 'object') return;
+      var k = itemKey(it, kind) || ('id|' + it.id);
+      if (!map[k]) { map[k] = it; order.push(k); }
+      else if (richer(it, map[k])) { map[k] = it; }
+    });
+    return {
+    itemKey: itemKey, dedupe: dedupe, map: map, order: order };
+  }
+  function dedupe(list, kind) {
+    var k = keyed(list, kind);
+    return k.order.map(function (x) { return k.map[x]; });
+  }
+
   function byId(list) {
     var m = {};
     (list || []).forEach(function (it) { if (it && it.id) m[it.id] = it; });
     return m;
   }
 
-  /* دمج قائمة بند-بند بثلاث نسخ: قاعدة (آخر مزامنة) + محلي + بعيد */
-  function mergeList(baseList, localList, remoteList, stats) {
-    var b = byId(baseList), l = byId(localList), r = byId(remoteList);
-    var ids = {}, out = [];
-    Object.keys(l).forEach(function (id) { ids[id] = 1; });
-    Object.keys(r).forEach(function (id) { ids[id] = 1; });
-    Object.keys(b).forEach(function (id) { ids[id] = 1; });
-
-    function push(it, from) { out.push(clone(it)); if (from === 'local') stats.keptLocal++; else if (from === 'remote') stats.fromRemote++; }
-
-    /* ترتيب محلي أولاً ثم البعيد، عشان ترتيب جورج يفضل زي ما هو */
+  /* دمج قائمة بند-بند بثلاث نسخ: قاعدة (آخر مزامنة) + محلي + بعيد.
+     المطابقة بالمحتوى (تاريخ + وقت + عنوان + قسم)، عشان تغيّر الـid مايعملش نسخة جديدة. */
+  function mergeList(baseList, localList, remoteList, stats, kind) {
+    var b = keyed(baseList, kind), l = keyed(localList, kind), r = keyed(remoteList, kind);
+    var out = [], seen = {};
+    function push(it, from) {
+      out.push(clone(it));
+      if (from === 'local') stats.keptLocal++; else if (from === 'remote') stats.fromRemote++;
+    }
     var order = [];
-    (localList || []).forEach(function (it) { if (it && it.id && order.indexOf(it.id) < 0) order.push(it.id); });
-    (remoteList || []).forEach(function (it) { if (it && it.id && order.indexOf(it.id) < 0) order.push(it.id); });
-    (baseList || []).forEach(function (it) { if (it && it.id && order.indexOf(it.id) < 0) order.push(it.id); });
+    l.order.forEach(function (k) { if (order.indexOf(k) < 0) order.push(k); });
+    r.order.forEach(function (k) { if (order.indexOf(k) < 0) order.push(k); });
+    b.order.forEach(function (k) { if (order.indexOf(k) < 0) order.push(k); });
 
-    order.forEach(function (id) {
-      var bi = b[id], li = l[id], ri = r[id];
+    order.forEach(function (k) {
+      if (seen[k]) return;
+      seen[k] = 1;
+      var bi = b.map[k], li = l.map[k], ri = r.map[k];
       if (li && ri) {
         if (same(li, ri)) return push(li, 'local');
         if (bi && same(ri, bi)) return push(li, 'local');          /* البعيد ما اتغيرش: المحلي أحدث */
         if (bi && same(li, bi)) return push(ri, 'remote');         /* المحلي ما اتغيرش: البعيد أحدث */
-        if (!bi) { stats.conflicts.push({ id: id, local: li, remote: ri }); return push(ri, 'remote'); }
-        stats.conflicts.push({ id: id, local: li, remote: ri });   /* تعارض حقيقي: البعيد يكسب والمحلي بيتحفظ */
+        if (!bi) { stats.conflicts.push({ id: li.id || k, local: li, remote: ri }); return push(ri, 'remote'); }
+        stats.conflicts.push({ id: li.id || k, local: li, remote: ri });
         return push(ri, 'remote');
       }
       if (li && !ri) {
@@ -88,7 +120,6 @@
         if (!bi) return push(ri, 'remote');                         /* جديد من الدرايف */
         stats.deletedLocal++; return;                               /* اتحذف محلي */
       }
-      /* مش موجود في الاتنين: اتحذف */
     });
     return out;
   }
@@ -115,8 +146,8 @@
     var l = normalize(local && local.data ? local.data : local);
     var r = normalize(remote && remote.data ? remote.data : remote);
     var doc = {
-      reminders: mergeList(b && b.reminders, l.reminders, r.reminders, stats),
-      week: mergeList(b && b.week, l.week, r.week, stats),
+      reminders: mergeList(b && b.reminders, l.reminders, r.reminders, stats, 'reminders'),
+      week: mergeList(b && b.week, l.week, r.week, stats, 'week'),
       migrations: (function () {
         var s = {};
         [].concat(b && b.migrations || [], l.migrations || [], r.migrations || []).forEach(function (t) { s[t] = 1; });
@@ -161,6 +192,7 @@
 
   return {
     clone: clone, normalize: normalize, same: same, merge3: merge3, mergeList: mergeList,
+    itemKey: itemKey, dedupe: dedupe,
     mergeMeta: mergeMeta, payload: payload, counts: counts, isEmpty: isEmpty, parsePayload: parsePayload, canon: canon
   };
 });
@@ -397,6 +429,15 @@
     } catch (e) {}
   }
 
+  function syncTimeText() {
+    try {
+      var j = readJSON('lttDrive.lastSync');
+      var d = (j && j.at) ? new Date(j.at) : new Date();
+      return d.toLocaleTimeString('ar-EG', { hour: '2-digit', minute: '2-digit' });
+    } catch (e) { return ''; }
+  }
+  function markSynced() { writeJSON('lttDrive.lastSync', { at: Date.now() }); }
+
   function setStatus(kind, detail) {
     if (!barText) return;
     var title = {
@@ -612,6 +653,7 @@
           }).catch(function () { /* النسخة الاحتياطية مش شرط */ });
         }).then(function () {
           writeJSON(BASE_KEY, { rev: payload.rev, data: doc, meta: meta });
+          markSynced();
           return payload.rev;
         });
       });
@@ -672,6 +714,7 @@
               if (CORE().isEmpty(local)) {
                 writeLocal(remote.data, remote.meta);
                 writeJSON(BASE_KEY, { rev: remote.rev, data: remote.data, meta: remote.meta });
+                markSynced();
                 setStatus('ok', 'اتنزلت بيانات الدرايف');
                 if (appLoaded && canReload()) setTimeout(function () { location.reload(); }, 300);
                 return 'pulled';
@@ -703,13 +746,13 @@
             if (remoteChanged || opts.force) {
               return pushToDrive(m.doc, m.meta, remote.rev).then(function (rev) {
                 var cc = CORE().counts(m.doc);
-                setStatus('ok', cc.reminders + ' تذكير (هام ' + cc.important + ' · معلّق ' + cc.pending + ') · ' + cc.week + ' بند جدول · نسخة ' + rev);
+                setStatus('ok', cc.reminders + ' تذكير (هام ' + cc.important + ' · معلّق ' + cc.pending + ') · ' + cc.week + ' بند جدول · آخر مزامنة ' + syncTimeText());
                 return 'pushed';
               });
             }
             writeJSON(BASE_KEY, { rev: remote.rev, data: m.doc, meta: m.meta });
             var c = CORE().counts(m.doc);
-            setStatus('ok', (isSuspect(m.doc) ? '⚠️ نسخة ناقصة · ' : '') + c.reminders + ' تذكير (هام ' + c.important + ' · معلّق ' + c.pending + ' · خلص ' + c.done + ') · ' + c.week + ' بند جدول · نسخة ' + remote.rev);
+            setStatus('ok', (isSuspect(m.doc) ? '⚠️ نسخة ناقصة · ' : '') + c.reminders + ' تذكير (هام ' + c.important + ' · معلّق ' + c.pending + ' · خلص ' + c.done + ') · ' + c.week + ' بند جدول · آخر مزامنة ' + syncTimeText());
             return 'noop';
           });
         });
@@ -2422,7 +2465,7 @@
     } catch (e) { /* ignore */ }
   }
 
-  const BUILD = 'v20-bar';
+  const BUILD = 'v21-dedupe';
   try {
     const badge = document.createElement('div');
     badge.className = 'ltt-ver';
